@@ -21,7 +21,18 @@ pub enum Command {
     Action { action: Action, steps: u8 },
     Stop,
     Servo { index: usize, deg: i32 },
-    Mode { dry_run: Option<bool>, speed: Option<f32>, slew: Option<f32>, budget: Option<f32> },
+    Mode {
+        dry_run: Option<bool>,
+        speed: Option<f32>,
+        slew: Option<f32>,
+        budget: Option<f32>,
+        /// 8 個 PWM 錯開相位
+        stagger: Option<bool>,
+        /// 同時轉動的關節上限 1..8
+        max_moving: Option<u8>,
+        /// 停用的關節（不輸出 PWM，舵機不出力）；空陣列表示全部啟用
+        disabled: Option<[bool; JOINTS]>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -37,6 +48,9 @@ struct Raw {
     speed: Option<Value>,
     slew: Option<Value>,
     budget: Option<Value>,
+    stagger: Option<Value>,
+    max_moving: Option<Value>,
+    disabled: Option<Value>,
 }
 
 /// 一行解析的結果：請求的 id（回應要原樣帶回）與指令或錯誤回應
@@ -140,7 +154,40 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
             };
             let slew = range(&r.slew, SLEW_RANGE, "slew must be 30..600")?;
             let budget = range(&r.budget, BUDGET_RANGE, "budget must be 60..4000")?;
-            Ok(Command::Mode { dry_run: r.dry_run.as_ref().and_then(Value::as_bool), speed, slew, budget })
+            let stagger = match &r.stagger {
+                None => None,
+                Some(v) => Some(v.as_bool().ok_or_else(|| error("stagger must be true or false"))?),
+            };
+            let max_moving = match &r.max_moving {
+                None => None,
+                Some(v) => match v.as_i64() {
+                    Some(n) if (1..=JOINTS as i64).contains(&n) => Some(n as u8),
+                    _ => return Err(error("max_moving must be 1..8")),
+                },
+            };
+            let disabled = match &r.disabled {
+                None => None,
+                Some(v) => {
+                    let arr = v.as_array().ok_or_else(|| error("disabled must be an array of index 0..7"))?;
+                    let mut mask = [false; JOINTS];
+                    for x in arr {
+                        match x.as_i64() {
+                            Some(i) if (0..JOINTS as i64).contains(&i) => mask[i as usize] = true,
+                            _ => return Err(error("disabled must be an array of index 0..7")),
+                        }
+                    }
+                    Some(mask)
+                }
+            };
+            Ok(Command::Mode {
+                dry_run: r.dry_run.as_ref().and_then(Value::as_bool),
+                speed,
+                slew,
+                budget,
+                stagger,
+                max_moving,
+                disabled,
+            })
         }
         _ => Err(error("unknown cmd")),
     }
@@ -168,11 +215,11 @@ mod tests {
             Ok(Command::Action { action: Action::Hello, steps: DEFAULT_STEPS })
         );
         assert_eq!(cmd(r#"{"cmd":"servo","index":7,"deg":200}"#), Ok(Command::Servo { index: 7, deg: 180 }));
-        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None }));
-        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None, stagger: None, max_moving: None, disabled: None }));
         assert_eq!(
             cmd(r#"{"cmd":"mode","slew":120,"budget":400}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0) })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, max_moving: None, disabled: None })
         );
         assert_eq!(cmd(r#"{"cmd":"auth","token":"abc"}"#), Ok(Command::Auth { token: "abc".into() }));
     }
@@ -197,6 +244,19 @@ mod tests {
         }
         assert_eq!(cmd(r#"{"cmd":"mode","slew":10}"#).unwrap_err()["error"], "slew must be 30..600");
         assert_eq!(cmd(r#"{"cmd":"mode","budget":5000}"#).unwrap_err()["error"], "budget must be 60..4000");
+        let mut mask = [false; JOINTS];
+        mask[4] = true;
+        assert_eq!(
+            cmd(r#"{"cmd":"mode","stagger":true,"max_moving":3,"disabled":[4]}"#),
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: Some(true), max_moving: Some(3), disabled: Some(mask) })
+        );
+        assert_eq!(
+            cmd(r#"{"cmd":"mode","disabled":[]}"#),
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: Some([false; JOINTS]) })
+        );
+        assert_eq!(cmd(r#"{"cmd":"mode","max_moving":0}"#).unwrap_err()["error"], "max_moving must be 1..8");
+        assert_eq!(cmd(r#"{"cmd":"mode","disabled":[8]}"#).unwrap_err()["error"], "disabled must be an array of index 0..7");
+        assert_eq!(cmd(r#"{"cmd":"mode","stagger":1}"#).unwrap_err()["error"], "stagger must be true or false");
         assert_eq!(cmd(&"x".repeat(MAX_LINE + 1)).unwrap_err()["error"], "line too long");
     }
 

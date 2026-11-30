@@ -9,7 +9,7 @@ use std::{
 use anyhow::Result;
 use esp_idf_svc::sys;
 use quad_core::{
-    motion::{slew_budget, EnqueueError, Scheduler},
+    motion::{limit_moving, slew_budget, EnqueueError, Scheduler},
     protocol::{error, parse_line, with_id, Command},
     servo::Calibration,
     Pose, HOME, JOINTS,
@@ -44,6 +44,12 @@ pub struct State {
     pub budget_dps: f32,
     /// 上次讀 status 以來，輸出落後排程目標的最大角度（度）
     pub max_lag_deg: f32,
+    /// 8 個 PWM 錯開相位
+    pub stagger: bool,
+    /// 同時轉動的關節上限
+    pub max_moving: u8,
+    /// 停用的關節：不輸出 PWM，舵機不出力
+    pub disabled: [bool; JOINTS],
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -62,6 +68,9 @@ pub fn new_state(reset_reason: &'static str) -> Shared {
         slew_dps: DEFAULT_SLEW_DEG_PER_S,
         budget_dps: DEFAULT_BUDGET_DEG_PER_S,
         max_lag_deg: 0.0,
+        stagger: false,
+        max_moving: JOINTS as u8,
+        disabled: [false; JOINTS],
     }))
 }
 
@@ -91,6 +100,9 @@ impl State {
             "slew": self.slew_dps,
             "budget": self.budget_dps,
             "max_lag_deg": (lag * 10.0).round() / 10.0,
+            "stagger": self.stagger,
+            "max_moving": self.max_moving,
+            "disabled": (0..JOINTS).filter(|&j| self.disabled[j]).collect::<Vec<_>>(),
             "attached": self.attached,
             "reset_reason": self.reset_reason,
             "free_heap": unsafe { sys::esp_get_free_heap_size() },
@@ -134,7 +146,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed, slew, budget } => {
+        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled } => {
             if let Some(d) = dry_run {
                 if s.sched.busy() && d != s.dry_run {
                     return error("busy");
@@ -150,12 +162,24 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             if let Some(v) = budget {
                 s.budget_dps = v;
             }
+            if let Some(v) = stagger {
+                s.stagger = v;
+            }
+            if let Some(v) = max_moving {
+                s.max_moving = v;
+            }
+            if let Some(v) = disabled {
+                s.disabled = v;
+            }
             json!({
                 "ok": true,
                 "dry_run": s.dry_run,
                 "speed": s.sched.speed(),
                 "slew": s.slew_dps,
                 "budget": s.budget_dps,
+                "stagger": s.stagger,
+                "max_moving": s.max_moving,
+                "disabled": (0..JOINTS).filter(|&j| s.disabled[j]).collect::<Vec<_>>(),
             })
         }
     }
@@ -183,33 +207,69 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
         loop {
             let t0 = Instant::now();
             d_iter += 1;
-            let (pose, calib, dry, engaged, max_step, max_total) = {
+            let (pose, calib, dry, engaged, max_step, max_total, stagger, max_moving, disabled) = {
                 let mut s = st.lock().unwrap();
-                let ready = s.dry_run || servos.attached() == JOINTS;
+                let disabled = s.disabled;
+                let ready = s.dry_run || (0..JOINTS).all(|j| disabled[j] || servos.is_on(j));
                 // 舵機還沒全部接上前不推進排程，動作等全部接上才開始
                 let target = if ready || !s.engaged { s.sched.tick(now_ms()) } else { s.sched.pose() };
                 s.attached = servos.attached();
                 let dt = PERIOD.as_secs_f32();
-                (target, s.calib, s.dry_run, s.engaged, s.slew_dps * dt, s.budget_dps * dt)
+                (
+                    target,
+                    s.calib,
+                    s.dry_run,
+                    s.engaged,
+                    s.slew_dps * dt,
+                    s.budget_dps * dt,
+                    s.stagger,
+                    s.max_moving as usize,
+                    disabled,
+                )
             };
+            servos.set_stagger(stagger);
             // 舵機還沒出力時，輸出直接跟著目標，接上時從目標角度開始
-            out = if engaged && !dry { slew_budget(&out, &pose, max_step, max_total) } else { pose };
+            out = if engaged && !dry {
+                let mut nx = slew_budget(&out, &pose, max_step, max_total);
+                // 停用的關節不佔「同時轉動」的名額，之後直接跟著目標，重新啟用時從目標角度接上
+                for j in 0..JOINTS {
+                    if disabled[j] {
+                        nx[j] = out[j];
+                    }
+                }
+                let mut nx = limit_moving(&out, &nx, &pose, max_moving);
+                for j in 0..JOINTS {
+                    if disabled[j] {
+                        nx[j] = pose[j];
+                    }
+                }
+                nx
+            } else {
+                pose
+            };
             let lag = (0..JOINTS).map(|j| (pose[j] - out[j]).abs()).fold(0.0f32, f32::max);
             let pose = out;
             if !dry && engaged {
                 let mut err = false;
                 for j in 0..JOINTS {
+                    if disabled[j] {
+                        if servos.is_on(j) {
+                            err |= servos.off(j).is_err();
+                        }
+                        continue;
+                    }
                     if servos.is_on(j) {
                         let tw = Instant::now();
                         err |= servos.write(j, calib.pulse_us(j, pose[j])).is_err();
                         d_max_write = d_max_write.max(tw.elapsed().as_micros() as u32);
                     }
                 }
-                if servos.attached() < JOINTS && last_attach.elapsed() >= ATTACH_GAP {
-                    let j = (0..JOINTS).find(|j| !servos.is_on(*j)).unwrap();
-                    err |= servos.write(j, calib.pulse_us(j, pose[j])).is_err();
-                    last_attach = Instant::now();
-                    log::info!("servo {} attached", j);
+                if last_attach.elapsed() >= ATTACH_GAP {
+                    if let Some(j) = (0..JOINTS).find(|&j| !disabled[j] && !servos.is_on(j)) {
+                        err |= servos.write(j, calib.pulse_us(j, pose[j])).is_err();
+                        last_attach = Instant::now();
+                        log::info!("servo {} attached", j);
+                    }
                 }
                 if err {
                     st.lock().unwrap().errors += 1;

@@ -343,6 +343,28 @@ pub fn slew_budget(prev: &Pose, target: &Pose, max_step: f32, max_total: f32) ->
     out
 }
 
+/// 限制同時轉動的關節數：next 相對 prev 有變化的關節超過 n 個時，只讓離目標（target）最遠的 n 個前進，
+/// 其餘維持 prev。離目標越遠的越先動，落後的關節不會一直輪不到。n >= JOINTS 時原樣回傳 next。
+pub fn limit_moving(prev: &Pose, next: &Pose, target: &Pose, n: usize) -> Pose {
+    if n >= JOINTS {
+        return *next;
+    }
+    let mut moving: Vec<usize> = (0..JOINTS).filter(|&i| (next[i] - prev[i]).abs() > 1e-4).collect();
+    if moving.len() <= n {
+        return *next;
+    }
+    moving.sort_by(|&a, &b| {
+        let ea = (target[a] - prev[a]).abs();
+        let eb = (target[b] - prev[b]).abs();
+        eb.partial_cmp(&ea).unwrap_or(core::cmp::Ordering::Equal).then(a.cmp(&b))
+    });
+    let mut out = *prev;
+    for &i in moving.iter().take(n) {
+        out[i] = next[i];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,6 +558,38 @@ mod tests {
         let target = [40.0, 140.0, 40.0, 140.0, 40.0, 140.0, 40.0, 140.0];
         for _ in 0..200 {
             out = slew_budget(&out, &target, 4.8, 10.0);
+        }
+        assert_eq!(out, target);
+    }
+
+    #[test]
+    fn limit_moving_keeps_farthest() {
+        let prev = HOME;
+        let target = [130.0, 95.0, 60.0, 90.0, 92.0, 90.0, 140.0, 90.0];
+        let next = slew(&prev, &target, 4.8);
+        let out = limit_moving(&prev, &next, &target, 2);
+        // 離目標最遠的是 index 6（50 度）與 index 0（40 度）
+        assert_eq!(out[6], next[6]);
+        assert_eq!(out[0], next[0]);
+        for i in [1, 2, 3, 4, 5, 7] {
+            assert_eq!(out[i], prev[i], "index {i}");
+        }
+        assert_eq!(limit_moving(&prev, &next, &target, 8), next);
+        // 這一格在動的是 0、1、2、4、6 五顆；上限 4 時擋掉離目標最近的 index 4（差 2 度）
+        assert_eq!(limit_moving(&prev, &next, &target, 4), {
+            let mut e = next;
+            e[4] = prev[4];
+            e
+        });
+    }
+
+    #[test]
+    fn limit_moving_converges() {
+        let target = [40.0, 140.0, 40.0, 140.0, 40.0, 140.0, 40.0, 140.0];
+        let mut out = HOME;
+        for _ in 0..300 {
+            let next = slew(&out, &target, 4.8);
+            out = limit_moving(&out, &next, &target, 2);
         }
         assert_eq!(out, target);
     }

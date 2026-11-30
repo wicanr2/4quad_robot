@@ -117,6 +117,16 @@ R2 起舵機要長時間出力，先解決供電（見 docs/01「供電」），
 
 20 次全部完成，包含不限制的一組，這次沒辦法比較 budget 的效果。budget 為 1200 時 hello 與 turn_right 的落後角度和不限制時相同，300 到 800 才開始壓縮步態。目前沒有證據顯示降低 budget 能減少 brownout，預設維持 4000。供電狀態的影響見 docs/01「充電器停止輸出」。
 
+#### 尖峰電流對策（0.6.0）
+
+| 指令欄位 | 做法 | 預設 |
+|---|---|---|
+| `stagger` | LEDC hpoint 錯開：第 j 個通道的脈衝延後 j × 2.4 ms 開始。SG90 在收到脈衝後驅動馬達，8 個同時開始時電流疊在一起 | 關 |
+| `max_moving` | `quad_core::motion::limit_moving`：每格只讓離目標最遠的 N 顆前進，其餘維持原位 | 8 |
+| `disabled` | 停用的關節不輸出 PWM（duty 0），也不佔同時轉動的名額；重新啟用時照逐顆接上的流程接回 | 無 |
+
+對照結果見 docs/01「左後水平舵機（index 4）異常」：停用故障的那顆最有效，錯開相位有一些幫助但次數太少，預設都維持關閉。
+
 注意：`espflash save-image` 合併映像時用它內建的 2nd stage bootloader（開機 log 顯示 ESP-IDF v6.1），app 是 v5.5.5。目前開機正常，之後改用 ESP-IDF 自己編出的 bootloader。
 
 切換 `build.sh` 的掛載路徑後，esp-idf-sys 的 CMake 建置目錄還記著舊路徑，報 `Failed to list cmake-file-api reply directory`；`cargo clean -p esp-idf-sys --release` 後正常。
