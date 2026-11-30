@@ -1,0 +1,107 @@
+# 實機盤點
+
+2026-11-30 以 USB 接上本機後的量測與觀察。指令都在 Docker 內執行（`tools/mpytool/Dockerfile`，mpremote 1.29.0、esptool 5.7.0、pyserial 3.5）。
+
+## 晶片與連線
+
+| 項目 | 值 | 來源 |
+|---|---|---|
+| 晶片 | ESP32-D0WD-V3，revision v3.1，雙核 240 MHz | `esptool flash-id` |
+| 晶振 | 40 MHz | `esptool flash-id` |
+| Flash | 4 MB，manufacturer `0x20`，device `0x4016` | `esptool flash-id` |
+| Flash 電壓 | 3.3 V（由 strapping pin 決定） | `esptool flash-id` |
+| PSRAM | 沒有（D0WD 晶片本身不含，板上也沒看到） | 晶片型號、照片 |
+| USB 轉序列 | CH340，`1a86:7523`，`/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0` | `lsusb`、`udevadm info` |
+| 開發板 | 30 pin，USB-C，EN 與 BOOT 按鍵，PWR 與 D2（GPIO2）指示燈 | 照片 |
+
+`/dev/ttyUSB0` 屬 `dialout` 群組（GID 20）。容器用 `--device` 傳入序列埠並 `--group-add` 該 GID，見 `tools/mpy.sh`。
+
+## 板上現有韌體
+
+板子出貨時跑的是 Arduino 韌體，不是 MicroPython。用 mpremote 連線時回 `could not enter raw repl`，115200 鮑率只讀得到 ROM bootloader 的訊息，後面接一串 `0x00`。改用 9600 鮑率才讀到應用程式的輸出。
+
+| 項目 | 觀察 | 來源 |
+|---|---|---|
+| 框架 | Arduino-ESP32，lib-builder 版本字串 `v3.3.5-1-g85c43024c` | flash 字串 |
+| 序列埠 | 應用程式 9600 鮑率，ROM bootloader 115200 | `tools/scripts/serial_raw.py` |
+| Wi-Fi | 開機進 AP 模式，WPA2-PSK，靜態 IP `192.168.20.192` | 序列埠輸出 |
+| 控制介面 | HTTP `POST /control`，JSON `{"command": ...}` | flash 字串 |
+| 指令 | `forward`、`backward`、`turn_L`、`turn_R`、`hello`、`moonwalk_L`、`dance` | flash 字串 |
+
+指令都是整套動作，沒有控制單顆舵機的介面。
+
+分割表（`0x8000`）：
+
+| 名稱 | 類型 | 位址 | 大小 |
+|---|---|---|---|
+| otadata | data/ota | `0x00e000` | `0x002000` |
+| app0 | app/ota_0 | `0x010000` | `0x140000` |
+| app1 | app/ota_1 | `0x150000` | `0x140000` |
+| spiffs | data/spiffs | `0x290000` | `0x170000` |
+
+### 備份
+
+`esptool read-flash 0 0x400000` 完整讀出 4 MB，存成 `backup/factory-flash-4MB.bin`，SHA-256 `625051343938ff81224bf7c1e031a9932b78cb4b8a61087380e02834f36a971c`。`backup/` 不進版控。要還原時，在容器內對同一序列埠執行 `esptool write-flash 0 backup/factory-flash-4MB.bin`。
+
+## 供電
+
+照片中只接開發板的 USB-C，擴充板的 USB-C 與 DC 插孔都空著，沒有電池。
+
+用 9600 鮑率錄 20 秒序列埠：
+
+| 時間（秒） | 事件 |
+|---|---|
+| 0.6 | 開機，啟動 AP |
+| 1.8 | HTTP 伺服器啟動，緊接著 `Brownout detector was triggered`，重開機 |
+| 2.2 | 第二次開機 |
+| 3.4 | HTTP 伺服器啟動 |
+| 3.4 到 20 | 沒有再重開 |
+
+另一次用 115200 鮑率錄 5 秒，看到三次開機，重置原因依序是 `POWERON_RESET`、`TG1WDT_SYS_RESET`、`SW_CPU_RESET`。
+
+Brownout 是晶片偵測到電壓過低而自行重置。推測是開機時 8 顆舵機同時動作，USB 供電撐不住，原廠教學影片 4 的主題也是供電問題。擴充板上舵機電源（V 腳）從哪裡取電還沒量。舵機要在地上走之前，先接電池。
+
+## 感測器
+
+照片中開發板與擴充板上都沒有麥克風、IMU 或測距元件。
+
+## 接腳對照
+
+| index | 原廠程式名 | GPIO | 原廠接線圖位置（圖上方為「前」） |
+|---|---|---|---|
+| 0 | FRH | 12 | 左前，內側 |
+| 1 | FLH | 16 | 右前，內側 |
+| 2 | FRL | 25 | 左前，外側 |
+| 3 | FLL | 18 | 右前，外側 |
+| 4 | BRH | 13 | 左後，內側 |
+| 5 | BLH | 17 | 右後，內側 |
+| 6 | BRL | 26 | 左後，外側 |
+| 7 | BLL | 19 | 右後，外側 |
+
+來源：原廠 MicroPython 程式 `main.py` 的 `robot.init(12, 16, 25, 18, 13, 17, 26, 19)`、`quad.py` 的 `Quad.init` 參數順序、原廠說明文件的接線圖。
+
+- 內側是 H（hip），在機身旁做水平擺動。外側是 L（leg），負責抬腿。原廠 `quad.py` 對 H 用 `x_amp`、對 L 用 `z_amp`。
+- 原廠接線圖與程式名的左右相反：接線圖上 index 0 在左邊，程式名卻是 FRH（前右）。照片無法追線，所以要燒錄測試韌體逐顆擺動舵機，確認每個 index 對應哪一隻腳。
+- 照片中開發板的 USB 口朝機尾，與原廠 `main.py` 開頭的註解相符。
+
+## 原廠 MicroPython 程式
+
+上游是 [AniPython/quad-mpy](https://github.com/AniPython/quad-mpy)（Apache-2.0），衍生自 OttoDIY。`oscillator.py` 檔頭註明振盪器演算法源自 Juan Gonzalez-Gomez 的 `Oscillator.pde`（GPL）。板上沒有跑這份程式，但步態參數可以參考。下表行號對應本機下載的 `quad-mpy-master.zip`（目錄時間 2025-03-25）。
+
+| 檔案 | 角色 |
+|---|---|
+| `oscillator.py` | `Servo`：50 Hz PWM，角度轉 10-bit duty。`Oscillator`：正弦振盪 `A·sin(phase+phase0)+O`，再加 90 與 trim |
+| `quad.py` | `Quad`：8 個 Oscillator。`_moveServos` 做線性插值，`_execute` 跑振盪步態，另有 15 個動作函式 |
+| `robot_wifi.py` | STA 或 AP 連線，port 80 單執行緒 HTTP 伺服器 |
+| `index.html` | 控制頁，按鈕 id 就是 `Quad` 的方法名 |
+
+| 行為 | 位置 | 說明 |
+|---|---|---|
+| PWM 對應 | `oscillator.py:37` | duty 26 到 128（1024 為滿），脈寬約 0.51 到 2.50 ms。`test_servo180.py:27` 用 25 到 125，兩處不一致 |
+| 振盪取樣週期 | `oscillator.py:73,140` | 30 ms，約 33 Hz |
+| 動作全部阻塞 | `quad.py:84-89,115-118` | busy-wait 迴圈，執行中無法中斷，沒有 stop |
+| HTTP 等動作跑完才回應 | `robot_wifi.py:50-61,96-100` | 動作期間不接受新請求 |
+| 指令沒有白名單 | `robot_wifi.py:55` | `getattr(robot, command)` 可呼叫任何方法，網路上沒有認證 |
+| 時間比較 | `quad.py:84,88,115,233` | 直接比較 `ticks_ms()`，沒用 `ticks_diff`，計數器回繞時出錯 |
+| `omni_walk` 單位混用 | `quad.py:345-346` | `side=False` 時把弧度的 `_phase` 加進角度值，疑似錯誤 |
+| 角度處理 | `oscillator.py:32-36` | 先 `% 360` 再截到 180，例如 -10 度會變成 180 度 |

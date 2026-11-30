@@ -1,0 +1,19 @@
+# 原廠素材：教學影片、說明文件、程式壓縮檔、韌體映像。版權屬原廠，不公開。
+# 原廠程式的公開來源是 https://github.com/AniPython/quad-mpy
+*.mp4
+*.docx
+.~lock.*
+quad-mpy-master/
+quad-mpy-master.zip
+*.bin
+
+# 從板子讀回的檔案與 flash 備份，可能含 Wi-Fi 密碼
+backup/
+
+# 機密
+device.env
+
+# 建置產物
+target/
+.embuild/
+__pycache__/
