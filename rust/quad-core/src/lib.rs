@@ -3,6 +3,7 @@
 //! 關節以 index 0..7 編號，GPIO 對照見 docs/01-device-recon.md。
 
 pub mod gait;
+pub mod kinematics;
 pub mod motion;
 pub mod protocol;
 pub mod servo;
