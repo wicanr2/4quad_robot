@@ -76,7 +76,7 @@ R2 起舵機要長時間出力，先解決供電（見 docs/01「供電」），
 - app 1,135,792 bytes（36%），free heap 約 196 KB。
 - `tools/liangliang-sim.sh usb --dry-run` 對 Rust 韌體 10/10 通過（docs/03）。
 
-未完成，卡在供電：只接 USB 時接到第 7 顆就 brownout；擴充板加接電源後，靜止保持與單顆轉動穩定，多顆同時轉動仍會 brownout（docs/01）。index 與腳位的對應要有人在旁邊看，trim 存 NVS 也還沒做。
+未完成，卡在供電：只接 USB 時接到第 7 顆就 brownout；擴充板加接電源後，靜止保持與單顆轉動穩定，多顆同時轉動仍會 brownout（docs/01）。腳位依原廠接線圖，並經逐顆擺動佐證（docs/01「接腳對照」）。trim 存 NVS 還沒做。
 
 #### LEDC 寫入造成 task watchdog（0.2.0，已修正）
 
