@@ -20,6 +20,7 @@
 | `{"cmd":"action","name":"forward","steps":2}` | 排進佇列後立刻回 `{"ok":true,"queued":...,"position":n}`，不等動作做完。`steps` 1 到 6，預設 2；佇列最多 4 個 |
 | `{"cmd":"stop"}` | 清空佇列，正在做的動作在下一個步態週期前停下並回站姿。回 `stopping`（被停下的動作）與 `dropped`（被清掉的佇列） |
 | `{"cmd":"servo","index":0,"deg":90}` | 校正用，單顆舵機轉到絕對角度。忙碌時拒絕 |
+| `{"cmd":"stance","z":-55,"fwd":0}` | 逆運動學站姿（Rust 版 0.7.0 起），見 docs/04 |
 | `{"cmd":"mode","dry_run":true,"speed":0.5,"slew":240,"budget":4000}` | 欄位都可省略。`dry_run`：乾跑模式，照常排隊與計時，不驅動舵機。`speed`：動作速度倍率 0.25 到 1。`slew`：每顆舵機轉速上限，30 到 600 度/秒。`budget`：8 顆轉速總和上限，60 到 4000 度/秒。`speed`、`slew`、`budget` 只有 Rust 版支援，重開機回到預設 |
 
 動作名稱只收白名單：`forward`、`backward`、`turn_left`、`turn_right`、`dance`、`front_back`、`moonwalk`、`up_down`、`push_up`、`wave_hand`、`hide`、`hello`、`scared`、`home`。其他名稱回 `unknown action` 並附上可用清單。原廠的 `omni_walk` 有單位混用的疑似錯誤（docs/01），沒有收錄。暫時版的動作沿用原廠 `quad.py`，`hello`、`scared`、`home` 不能中途停；Rust 版任何動作都能在下一格（20 ms）停下。

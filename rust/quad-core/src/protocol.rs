@@ -5,6 +5,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::kinematics::LEGS;
 use crate::motion::{Action, MAX_STEPS, SPEED_MAX, SPEED_MIN};
 use crate::JOINTS;
 
@@ -21,6 +22,8 @@ pub enum Command {
     Action { action: Action, steps: u8 },
     Stop,
     Servo { index: usize, deg: i32 },
+    /// 逆運動學站姿：四隻腳的腳尖高度 z（mm，抬腿軸平面以下為負）與往前位移 fwd（mm）
+    Stance { z: f32, fwd: [f32; LEGS] },
     Mode {
         dry_run: Option<bool>,
         speed: Option<f32>,
@@ -45,6 +48,8 @@ struct Raw {
     deg: Option<Value>,
     token: Option<Value>,
     dry_run: Option<Value>,
+    z: Option<Value>,
+    fwd: Option<Value>,
     speed: Option<Value>,
     slew: Option<Value>,
     budget: Option<Value>,
@@ -75,6 +80,13 @@ pub fn with_id(mut v: Value, id: &Option<Value>) -> Value {
 fn int(v: &Option<Value>) -> Option<i64> {
     v.as_ref().and_then(Value::as_i64)
 }
+
+/// stance 的高度範圍（mm）：腳尖最低到 L2，最高抬到抬腿軸下 20 mm
+pub const STANCE_Z_MIN: f32 = -55.0;
+pub const STANCE_Z_MAX: f32 = -20.0;
+pub const STANCE_Z_DEFAULT: f32 = -55.0;
+/// stance 前後位移上限（mm），小於 L1
+pub const STANCE_FWD_MAX: f32 = 35.0;
 
 /// 每顆舵機轉速上限的可設範圍（度/秒）
 pub const SLEW_RANGE: (f32, f32) = (30.0, 600.0);
@@ -144,6 +156,32 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
             }
             _ => Err(error("need index 0..7 and integer deg")),
         },
+        "stance" => {
+            let z = match r.z.as_ref().map(Value::as_f64) {
+                None => STANCE_Z_DEFAULT,
+                Some(Some(z)) if (STANCE_Z_MIN as f64..=STANCE_Z_MAX as f64).contains(&z) => z as f32,
+                _ => return Err(error("z must be -55..-20")),
+            };
+            let in_range = |v: f64| (-STANCE_FWD_MAX as f64..=STANCE_FWD_MAX as f64).contains(&v);
+            let fwd = match &r.fwd {
+                None => [0.0; LEGS],
+                Some(Value::Array(a)) if a.len() == LEGS => {
+                    let mut f = [0.0; LEGS];
+                    for (i, v) in a.iter().enumerate() {
+                        match v.as_f64() {
+                            Some(x) if in_range(x) => f[i] = x as f32,
+                            _ => return Err(error("fwd must be a number or 4 numbers in -35..35")),
+                        }
+                    }
+                    f
+                }
+                Some(v) => match v.as_f64() {
+                    Some(x) if in_range(x) => [x as f32; LEGS],
+                    _ => return Err(error("fwd must be a number or 4 numbers in -35..35")),
+                },
+            };
+            Ok(Command::Stance { z, fwd })
+        }
         "mode" => {
             let speed = match &r.speed {
                 None => None,
@@ -222,6 +260,15 @@ mod tests {
             Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, max_moving: None, disabled: None })
         );
         assert_eq!(cmd(r#"{"cmd":"auth","token":"abc"}"#), Ok(Command::Auth { token: "abc".into() }));
+        assert_eq!(cmd(r#"{"cmd":"stance"}"#), Ok(Command::Stance { z: -55.0, fwd: [0.0; 4] }));
+        assert_eq!(cmd(r#"{"cmd":"stance","z":-45,"fwd":-10}"#), Ok(Command::Stance { z: -45.0, fwd: [-10.0; 4] }));
+        assert_eq!(
+            cmd(r#"{"cmd":"stance","fwd":[1,2,3,4]}"#),
+            Ok(Command::Stance { z: -55.0, fwd: [1.0, 2.0, 3.0, 4.0] })
+        );
+        assert_eq!(cmd(r#"{"cmd":"stance","z":-60}"#).unwrap_err()["error"], "z must be -55..-20");
+        assert_eq!(cmd(r#"{"cmd":"stance","fwd":[1,2]}"#).unwrap_err()["error"], "fwd must be a number or 4 numbers in -35..35");
+        assert_eq!(cmd(r#"{"cmd":"stance","fwd":50}"#).unwrap_err()["error"], "fwd must be a number or 4 numbers in -35..35");
     }
 
     #[test]

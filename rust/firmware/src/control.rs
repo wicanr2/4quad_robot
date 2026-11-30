@@ -11,6 +11,7 @@ use esp_idf_svc::sys;
 use quad_core::{
     motion::{limit_moving, slew_budget, EnqueueError, Scheduler},
     protocol::{error, parse_line, with_id, Command},
+    kinematics,
     servo::Calibration,
     Pose, HOME, JOINTS,
 };
@@ -138,6 +139,20 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
                 "stopping": stopped.map(|a| a.name()),
                 "dropped": dropped.iter().map(|a| a.name()).collect::<Vec<_>>(),
             })
+        }
+        Command::Stance { z, fwd } => {
+            if s.sched.busy() {
+                return error("busy");
+            }
+            let Some(pose) = kinematics::MEASURED.pose(fwd, [z; kinematics::LEGS]) else {
+                return error("unreachable");
+            };
+            for (j, deg) in pose.iter().enumerate() {
+                let _ = s.sched.set_joint(j, *deg);
+            }
+            s.engaged = true;
+            let deg: Vec<f32> = pose.iter().map(|d| (d * 10.0).round() / 10.0).collect();
+            json!({ "ok": true, "z": z, "fwd": fwd, "deg": deg })
         }
         Command::Servo { index, deg } => match s.sched.set_joint(index, deg as f32) {
             Ok(()) => {
