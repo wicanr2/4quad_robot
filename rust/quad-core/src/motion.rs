@@ -17,6 +17,8 @@ pub const MAX_STEPS: u8 = 6;
 pub const QUEUE_MAX: usize = 4;
 /// 動作開始前從目前姿勢接到起始姿勢的時間
 pub const BLEND_MS: u32 = 250;
+/// 爬行步態開始前的接續時間。往前接往後時四隻腳要換到前後相反的位置，0.25 秒跟不上轉速上限（實測落後 48.6 度）
+pub const CREEP_BLEND_MS: u32 = 800;
 /// stop 後回到站姿的時間
 pub const STOP_MS: u32 = 500;
 /// 速度倍率範圍：1 為原廠速度，0.25 為四分之一速
@@ -39,10 +41,13 @@ pub enum Action {
     Hello,
     Scared,
     Home,
+    /// 逆運動學爬行步態
+    Walk,
+    WalkBack,
 }
 
 impl Action {
-    pub const ALL: [Action; 14] = [
+    pub const ALL: [Action; 16] = [
         Action::Forward,
         Action::Backward,
         Action::TurnLeft,
@@ -57,6 +62,8 @@ impl Action {
         Action::Hello,
         Action::Scared,
         Action::Home,
+        Action::Walk,
+        Action::WalkBack,
     ];
 
     pub fn name(self) -> &'static str {
@@ -75,6 +82,8 @@ impl Action {
             Action::Hello => "hello",
             Action::Scared => "scared",
             Action::Home => "home",
+            Action::Walk => "walk",
+            Action::WalkBack => "walk_back",
         }
     }
 
@@ -103,6 +112,8 @@ impl Action {
             Action::Hello => Program::Frames(gait::HELLO),
             Action::Scared => Program::Frames(gait::SCARED),
             Action::Home => Program::Frames(gait::HOME_FRAMES),
+            Action::Walk => Program::Creep(gait::WALK),
+            Action::WalkBack => Program::Creep(gait::WALK_BACK),
         }
     }
 }
@@ -110,18 +121,20 @@ impl Action {
 enum Program {
     Osc(Oscillation),
     Frames(&'static [Keyframe]),
+    Creep(gait::Creep),
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Segment {
     Lerp { from: Pose, to: Pose, ms: u32 },
     Osc { g: Oscillation, ms: u32 },
+    Creep { g: gait::Creep, ms: u32 },
 }
 
 impl Segment {
     fn ms(&self) -> u32 {
         match *self {
-            Segment::Lerp { ms, .. } | Segment::Osc { ms, .. } => ms,
+            Segment::Lerp { ms, .. } | Segment::Osc { ms, .. } | Segment::Creep { ms, .. } => ms,
         }
     }
 
@@ -139,6 +152,7 @@ impl Segment {
                 p
             }
             Segment::Osc { g, ms } => g.pose_at(t.min(ms as u64)),
+            Segment::Creep { g, ms } => g.pose_at(t.min(ms as u64)),
         }
     }
 }
@@ -272,6 +286,10 @@ impl Scheduler {
             Program::Osc(g) => vec![
                 Segment::Lerp { from, to: g.pose_at(0), ms: BLEND_MS },
                 Segment::Osc { g, ms: g.period_ms * steps as u32 },
+            ],
+            Program::Creep(g) => vec![
+                Segment::Lerp { from, to: g.pose_at(0), ms: CREEP_BLEND_MS },
+                Segment::Creep { g, ms: g.period_ms * steps as u32 },
             ],
             Program::Frames(frames) => {
                 let mut prev = from;
@@ -560,6 +578,28 @@ mod tests {
             out = slew_budget(&out, &target, 4.8, 10.0);
         }
         assert_eq!(out, target);
+    }
+
+    #[test]
+    fn walk_then_walk_back_blend_within_slew_limit() {
+        // 接續段每 20 ms 的變化不超過 240 度/秒（4.8 度）
+        let mut s = Scheduler::new();
+        s.enqueue(Action::Walk, 1).unwrap();
+        s.enqueue(Action::WalkBack, 1).unwrap();
+        s.tick(0);
+        let mut t = 0;
+        let mut prev = s.tick(0);
+        let mut max_step = 0.0f32;
+        while s.busy() || !s.queued().is_empty() {
+            t += 20;
+            let p = s.tick(t);
+            for i in 0..JOINTS {
+                max_step = max_step.max((p[i] - prev[i]).abs());
+            }
+            prev = p;
+        }
+        assert!(max_step <= 4.8, "max step {max_step}");
+        assert_eq!(s.done(), 2);
     }
 
     #[test]

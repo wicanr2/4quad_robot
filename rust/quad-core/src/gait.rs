@@ -4,6 +4,7 @@
 //! 振盪公式沿用 `oscillator.py`：角度 = 90 + O + A·sin(2π·t/T + φ)。
 //! 原廠以 30 ms 取樣一次，這裡改成依時間直接計算，控制迴圈多快都可以。
 
+use crate::kinematics::{LEGS, MEASURED};
 use crate::{Pose, HOME, JOINTS};
 
 /// 每個關節一組正弦參數，所有關節同一個週期
@@ -134,6 +135,64 @@ pub const SCARED: &[Keyframe] = &[kf(600, SCARED_SIT), kf(1000, SCARED_JUMP), kf
 
 pub const HOME_FRAMES: &[Keyframe] = &[kf(500, HOME)];
 
+/// 爬行步態（creep），以逆運動學產生：一個週期分四段，每段只抬一隻腳往前跨，
+/// 其餘三隻腳著地、一起往後推，機身因此往前。任何時刻都有三隻腳著地。
+/// 沒有先把重心移進支撐三角形，落地行走時可能需要加。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Creep {
+    pub period_ms: u32,
+    /// 每一步腳尖前後移動的距離（mm）
+    pub stride: f32,
+    /// 抬腳高度（mm）
+    pub lift: f32,
+    /// 著地時腳尖的高度（mm，抬腿軸平面以下為負）
+    pub z0: f32,
+    /// +1 往前走，−1 往後走
+    pub dir: f32,
+}
+
+/// 抬腳的順序位置：腿 0 左前、1 右前、2 左後、3 右後；順序是左後 → 左前 → 右後 → 右前
+pub const CREEP_SLOT: [usize; LEGS] = [1, 3, 0, 2];
+
+impl Creep {
+    /// 週期中 t_ms 時四隻腳的（往前位移, 高度）
+    pub fn feet_at(&self, t_ms: u64) -> ([f32; LEGS], [f32; LEGS]) {
+        let p = (t_ms % self.period_ms as u64) as f32 / self.period_ms as f32;
+        let half = self.stride / 2.0;
+        let mut fwd = [0.0; LEGS];
+        let mut z = [self.z0; LEGS];
+        for leg in 0..LEGS {
+            let q = (p - CREEP_SLOT[leg] as f32 / LEGS as f32).rem_euclid(1.0);
+            let swing = 1.0 / LEGS as f32;
+            let x = if q < swing {
+                // 抬腳往前跨：位置用餘弦平滑起落，高度走半個正弦
+                let u = q / swing;
+                z[leg] = self.z0 + self.lift * (core::f32::consts::PI * u).sin();
+                -half + self.stride * (1.0 - (core::f32::consts::PI * u).cos()) / 2.0
+            } else {
+                // 著地往後推
+                let v = (q - swing) / (1.0 - swing);
+                half - self.stride * v
+            };
+            fwd[leg] = self.dir * x;
+        }
+        (fwd, z)
+    }
+
+    /// 週期中 t_ms 時的 8 個關節角度。參數超出可達範圍時回到 HOME（單元測試保證預設參數可達）
+    pub fn pose_at(&self, t_ms: u64) -> Pose {
+        let (fwd, z) = self.feet_at(t_ms);
+        // 抬起的下腿固定朝行進方向斜，跨步全程用同一組解（kinematics::inverse_lean）
+        MEASURED.pose_lean(fwd, z, Some(self.dir)).unwrap_or(HOME)
+    }
+}
+
+/// 往前爬：每步 20 mm、抬腳 8 mm、4 秒一個週期（四隻腳各走一步）。
+/// 著地高度 −52 mm，腿不完全伸直：完全伸直（−55 mm＝L2）是奇異點，腳尖抬 0.5 mm 下腿就要斜出 7 mm，
+/// 水平舵機一格跳 10 度以上
+pub const WALK: Creep = Creep { period_ms: 4000, stride: 20.0, lift: 8.0, z0: -52.0, dir: 1.0 };
+pub const WALK_BACK: Creep = Creep { dir: -1.0, ..WALK };
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +233,64 @@ mod tests {
                     assert!((0.0..=180.0).contains(&d), "{d} out of range");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn creep_is_reachable_and_in_range() {
+        for g in [WALK, WALK_BACK] {
+            for t in (0..g.period_ms as u64).step_by(5) {
+                let (fwd, z) = g.feet_at(t);
+                let p = MEASURED.pose_lean(fwd, z, Some(g.dir)).unwrap_or_else(|| panic!("t={t} fwd={fwd:?} z={z:?}"));
+                for d in p {
+                    assert!((0.0..=180.0).contains(&d));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn creep_is_continuous() {
+        // 每 20 ms 的角度變化不超過 4.8 度（240 度/秒的轉速上限）
+        for g in [WALK, WALK_BACK] {
+            let mut prev = g.pose_at(0);
+            for t in (20..=2 * g.period_ms as u64).step_by(20) {
+                let p = g.pose_at(t);
+                for i in 0..JOINTS {
+                    assert!((p[i] - prev[i]).abs() <= 4.8, "dir {} t={t} joint {i}: {} → {}", g.dir, prev[i], p[i]);
+                }
+                prev = p;
+            }
+        }
+    }
+
+    #[test]
+    fn creep_keeps_three_feet_down() {
+        for t in (0..WALK.period_ms as u64).step_by(5) {
+            let (_, z) = WALK.feet_at(t);
+            let lifted = z.iter().filter(|&&h| h > WALK.z0 + 1e-3).count();
+            assert!(lifted <= 1, "t={t} z={z:?}");
+        }
+    }
+
+    #[test]
+    fn creep_stance_pushes_back_swing_goes_forward() {
+        // 左後腳（腿 2）在第一段抬腳往前，之後著地往後推
+        let (f0, _) = WALK.feet_at(0);
+        let (f1, z1) = WALK.feet_at(500);
+        let (f2, _) = WALK.feet_at(999);
+        assert!(f1[2] > f0[2] && f2[2] > f1[2] && z1[2] > WALK.z0);
+        let (f3, _) = WALK.feet_at(2000);
+        let (f4, _) = WALK.feet_at(3000);
+        assert!(f4[2] < f3[2]);
+        // 往後走時方向相反（跨步正中間位移為 0，取 3/4 處比較）
+        let (fw, _) = WALK.feet_at(750);
+        let (bw, _) = WALK_BACK.feet_at(750);
+        assert!(fw[2] > 5.0 && (bw[2] + fw[2]).abs() < 1e-4, "{fw:?} {bw:?}");
+        // 週期首尾連續
+        let (e, _) = WALK.feet_at(WALK.period_ms as u64 - 1);
+        for leg in 0..LEGS {
+            assert!((e[leg] - f0[leg]).abs() < 0.2, "leg {leg}");
         }
     }
 

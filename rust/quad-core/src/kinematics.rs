@@ -75,14 +75,31 @@ impl Geometry {
 
     /// 逆運動學：腳尖相對中立位置往前 `fwd` mm、高度 `z` mm（抬腿軸平面以下為負）→ 兩顆舵機的角度（度）。
     /// 到不了就回傳 None。兩組解裡選水平舵機轉動較小的那組。
+    ///
+    /// 腳抬起時下腿可以往前斜也可以往後斜；腳尖經過中立位置正下方時兩組解一樣小，
+    /// 這個規則會在那裡換解、角度跳動。連續動作請用 `inverse_lean` 固定斜的方向。
     pub fn inverse(&self, leg: usize, fwd: f32, z: f32) -> Option<(f32, f32)> {
+        self.solve(leg, fwd, z, None)
+    }
+
+    /// 同 `inverse`，但指定下腿斜的方向：lean > 0 往前斜（L2·sin α ≥ 0），< 0 往後斜
+    pub fn inverse_lean(&self, leg: usize, fwd: f32, z: f32, lean: f32) -> Option<(f32, f32)> {
+        self.solve(leg, fwd, z, Some(lean))
+    }
+
+    fn solve(&self, leg: usize, fwd: f32, z: f32, lean: Option<f32>) -> Option<(f32, f32)> {
         let h = -z;
         if !(0.0..=self.l2).contains(&h) {
             return None;
         }
         let s_abs = (self.l2 * self.l2 - h * h).max(0.0).sqrt();
+        let branches: &[f32] = match lean {
+            None => &[1.0, -1.0],
+            Some(l) if l >= 0.0 => &[1.0],
+            Some(_) => &[-1.0],
+        };
         let mut best: Option<(f32, f32)> = None;
-        for s in [s_abs, -s_abs] {
+        for s in branches.iter().map(|b| b * s_abs) {
             let r = (self.l1 * self.l1 + s * s).sqrt();
             if fwd.abs() > r {
                 continue;
@@ -101,9 +118,14 @@ impl Geometry {
 
     /// 四條腿的腳尖各自往前 fwd[leg] mm、高度 z[leg] mm → 8 個關節角度。任一條腿到不了就回傳 None
     pub fn pose(&self, fwd: [f32; LEGS], z: [f32; LEGS]) -> Option<Pose> {
+        self.pose_lean(fwd, z, None)
+    }
+
+    /// 同 `pose`，但所有腿的下腿都往 lean 的方向斜（見 `inverse_lean`）
+    pub fn pose_lean(&self, fwd: [f32; LEGS], z: [f32; LEGS], lean: Option<f32>) -> Option<Pose> {
         let mut p = [90.0; JOINTS];
         for leg in 0..LEGS {
-            let (hip, lift) = self.inverse(leg, fwd[leg], z[leg])?;
+            let (hip, lift) = self.solve(leg, fwd[leg], z[leg], lean)?;
             let (jh, jl) = LEG_JOINTS[leg];
             p[jh] = hip;
             p[jl] = lift;
@@ -163,6 +185,19 @@ mod tests {
         assert_eq!(G.inverse(0, 0.0, -60.0), None, "比 L2 還低");
         assert_eq!(G.inverse(0, 0.0, 5.0), None, "高於抬腿軸");
         assert_eq!(G.inverse(0, 80.0, -55.0), None, "腿伸直時前後最多 L1");
+    }
+
+    #[test]
+    fn lean_keeps_swing_continuous() {
+        // 腳尖抬 8 mm、從後 10 mm 掃到前 10 mm：固定往前斜時角度連續
+        let mut prev = G.inverse_lean(0, -10.0, -47.0, 1.0).unwrap();
+        let mut x = -10.0;
+        while x <= 10.0 {
+            let cur = G.inverse_lean(0, x, -47.0, 1.0).unwrap();
+            assert!((cur.0 - prev.0).abs() < 3.0 && (cur.1 - prev.1).abs() < 3.0, "x={x} {prev:?} → {cur:?}");
+            prev = cur;
+            x += 0.5;
+        }
     }
 
     #[test]
