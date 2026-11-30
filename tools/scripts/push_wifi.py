@@ -1,4 +1,4 @@
-"""在容器內讀 device.env 的 WIFI_SSID、WIFI_PASSWORD，寫成板上的 wifi.json。
+"""在容器內讀 device.env 的 WIFI_SSID、WIFI_PASSWORD、QUAD_CONTROL_TOKEN，寫成板上的 wifi.json。
 密碼只經過容器內的暫存檔，不印出。用法: push_wifi.py <device.env> <port>"""
 import json, os, subprocess, sys, tempfile
 
@@ -15,7 +15,7 @@ def load_env(path):
     return env
 
 env = load_env(sys.argv[1])
-cfg = {"ssid": env["WIFI_SSID"], "password": env["WIFI_PASSWORD"]}
+cfg = {"ssid": env["WIFI_SSID"], "password": env["WIFI_PASSWORD"], "token": env.get("QUAD_CONTROL_TOKEN", "")}
 fd, tmp = tempfile.mkstemp(suffix=".json")
 with os.fdopen(fd, "w") as f:
     json.dump(cfg, f)
@@ -24,4 +24,4 @@ try:
                    stdout=subprocess.DEVNULL)
 finally:
     os.remove(tmp)
-print("wifi.json 已寫入，SSID:", cfg["ssid"])
+print("wifi.json 已寫入，SSID:", cfg["ssid"], "token:", "有" if cfg["token"] else "無")

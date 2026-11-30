@@ -1,0 +1,3 @@
+import quadctl
+
+quadctl.main()

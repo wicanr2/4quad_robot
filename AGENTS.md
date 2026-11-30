@@ -14,14 +14,16 @@ ESP32 加 8 顆 SG90 舵機的四足機器人，用 Rust 重寫韌體，做出�
 | USB 轉序列 | CH340（`1a86:7523`），`/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0` |
 | 舵機 | SG90 × 8，每腳 2 顆：H 在內側水平擺動，L 在外側抬腿 |
 | 舵機 GPIO | index 0 到 7 依序為 12、16、25、18、13、17、26、19 |
-| 出廠韌體 | Arduino-ESP32，序列埠 9600 鮑率，AP 模式加 HTTP `POST /control` |
+| 出廠韌體 | Arduino-ESP32，序列埠 9600 鮑率，AP 模式加 HTTP `POST /control`。已備份後清除 |
+| 目前韌體 | MicroPython v1.24.1，跑 `tools/mpy/quadctl.py` 暫時版指令伺服器（協定見 docs/03） |
 | 感測器 | 沒有麥克風、IMU 或測距元件 |
 
 量測方法、來源與接腳細節見 `docs/01-device-recon.md`。
 
 - 原廠接線圖與原廠程式名的左右相反。每個 index 實際對應哪一隻腳，要等 R1 逐顆擺動確認。在那之前，程式內一律用 index，不從 FR、FL 這類名稱推左右。
 - GPIO12 是 strapping pin，開機時被拉高會把 flash 電壓設成 1.8 V。目前實測 flash 電壓為 3.3 V。
-- 只接 USB 供電時，開機會觸發 brownout 重開機。舵機長時間出力前先接電池。
+- 只接 USB 供電時，舵機一起動就可能 brownout 重開機（docs/01）。沒有足夠電源前，測指令路徑用乾跑模式（`{"cmd":"mode","dry_run":true}`）。
+- 板上程式重開時 mpremote 會卡住，`tools/mpy.sh` 在容器內也套 `timeout`。手打 `docker run` 存取序列埠時照做，否則容器會一直佔著序列埠。
 
 ## 原廠素材
 

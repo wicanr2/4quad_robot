@@ -1,0 +1,85 @@
+# 亮亮轉達指令
+
+四足機器人沒有麥克風，聲控交給 [xiaozhi-5cm](https://github.com/wicanr2/xiaozhi-5cm) 的亮亮。主人對亮亮說「往前走」，亮亮的 Realtime 模型呼叫 `quad_control` 工具，亮亮把參數轉成一行 JSON，經 Wi-Fi 送到四足機器人的指令介面，再把回應當成工具結果回填，模型用語音回覆主人。
+
+兩台要連同一個 Wi-Fi。四足機器人用 `device.env` 的 `WIFI_SSID` 連線，主機名稱設為 `quad`。
+
+## 指令介面
+
+一行一個 JSON，回應也是一行 JSON。請求帶 `id` 時回應原樣帶回。暫時版（MicroPython，`tools/mpy/quadctl.py`）與之後的 Rust 版用同一套協定。
+
+| 傳輸 | 認證 |
+|---|---|
+| TCP 9001 | 第一行必須是 `{"cmd":"auth","token":"..."}`，token 是 `device.env` 的 `QUAD_CONTROL_TOKEN`。錯了等 1 秒回 `{"ok":false,"error":"auth"}` 並斷線。沒設 token 就不開 TCP |
+| USB 序列（115200） | 不需認證。以 `#` 開頭的行是 log，不是回應 |
+
+| 指令 | 回應 |
+|---|---|
+| `{"cmd":"ping"}` | `{"ok":true}` |
+| `{"cmd":"status"}` | 版本、`busy`、`current`、`queue`、`done`（完成的動作數）、`errors`、`uptime_ms`、`dry_run`，連上 Wi-Fi 時加 `ip`、`rssi` |
+| `{"cmd":"action","name":"forward","steps":2}` | 排進佇列後立刻回 `{"ok":true,"queued":...,"position":n}`，不等動作做完。`steps` 1 到 6，預設 2；佇列最多 4 個 |
+| `{"cmd":"stop"}` | 清空佇列，正在做的動作在下一個步態週期前停下並回站姿。回 `stopping`（被停下的動作）與 `dropped`（被清掉的佇列） |
+| `{"cmd":"servo","index":0,"deg":90}` | 校正用，單顆舵機轉到絕對角度。忙碌時拒絕 |
+| `{"cmd":"mode","dry_run":true}` | 乾跑模式：照常排隊與計時，不驅動舵機 |
+
+動作名稱只收白名單：`forward`、`backward`、`turn_left`、`turn_right`、`omni_walk`、`dance`、`front_back`、`moonwalk`、`up_down`、`push_up`、`wave_hand`、`hide`、`hello`、`scared`、`home`。其他名稱回 `unknown action` 並附上可用清單。暫時版的動作沿用原廠 `quad.py`，`hello`、`scared`、`home` 不能中途停。
+
+## quad_control 工具
+
+亮亮要註冊給 Realtime 模型的工具，定義在 `tools/liangliang_sim.py` 的 `QUAD_TOOL`：
+
+```json
+{
+  "type": "function",
+  "name": "quad_control",
+  "description": "控制四足機器人。主人要它走路、轉彎、跳舞、打招呼、停下來，或問它在做什麼時呼叫。動作是排隊執行的，停下來用 stop。",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type": "string", "enum": ["forward", "backward", "turn_left", "turn_right", "dance", "hello", "wave_hand", "push_up", "up_down", "moonwalk", "hide", "scared", "home", "stop", "status"]},
+      "steps": {"type": "integer", "minimum": 1, "maximum": 6, "description": "步態週期數，主人沒說就用 2"}
+    },
+    "required": ["action"]
+  }
+}
+```
+
+轉換規則（`tool_call_to_command`）：`stop` 轉成 `{"cmd":"stop"}`，`status` 轉成 `{"cmd":"status"}`，其餘轉成 `{"cmd":"action","name":<action>,"steps":<steps 或 2>}`。
+
+## 模擬
+
+`tools/liangliang-sim.sh` 用固定劇本代替模型：每句主人的話配一個預期的工具呼叫，照轉換規則送給四足機器人，檢查回應、等動作做完（`done` 加一），並用 `uptime_ms` 偵測板子有沒有重開機。
+
+```
+tools/liangliang-sim.sh usb [--dry-run]            經 USB 序列
+tools/liangliang-sim.sh tcp <IP:9001> [--dry-run]  經 Wi-Fi，主機要和四足機器人同網段
+```
+
+### 2026-11-30 結果
+
+| 模式 | 傳輸 | 結果 |
+|---|---|---|
+| 乾跑 | USB | 10/10 通過，沒有重開機，`done` 從 0 到 6 |
+| 實際驅動舵機 | USB | 6 個動作都在開始後 0.4 到 1.3 秒內重開機，沒有一個做完（見 docs/01「供電」） |
+| 任一 | TCP | 未測。測試時手機熱點掃不到，主機也不在同一個網段 |
+
+乾跑模式的細項：
+
+| 劇本 | 結果 |
+|---|---|
+| 「跟大家打招呼」→ `hello` | 回應約 100 ms，動作 2.0 秒 |
+| 「往前走三步」→ `forward` 3 步 | 2.4 秒 |
+| 「跳個舞」→ `dance` 4 步，1.5 秒後「停！」 | `stopping: dance`，停妥 0.7 秒（含模擬回站姿 0.5 秒） |
+| 「飛起來」→ `fly` | `unknown action`，附可用清單 |
+| 「走一百步」→ `steps: 99` | `steps must be 1..6` |
+| 格式錯誤的一行 | `invalid json` |
+
+回應時間 100 ms 是模擬腳本讀序列埠的輪詢間隔，實際回應更快。
+
+## 亮亮端待做
+
+以下要改 xiaozhi-5cm，尚未動工：
+
+- `rust/src/tools.rs` 註冊 `quad_control`，在常駐網路執行緒用 TCP 送指令、讀一行回應，回填工具結果。
+- `device.env` 加四足機器人的位址與 `QUAD_CONTROL_TOKEN`。
+- 量測多一條 TCP 連線對對話中最低 heap 的影響。

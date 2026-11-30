@@ -80,7 +80,25 @@ Wi-Fi：`tools/scripts/push_wifi.py` 把 `device.env` 的帳密寫成板上的 `
 | 1 | 直接跳到目標角度，Wi-Fi 開著 | index 0 到 2 完成，index 3 擺動中重開機 |
 | 2 | 每 15 ms 轉 1 度，Wi-Fi 關閉，擺完保持 90 度 | index 0 擺動中重開機 |
 
-兩次的開機訊息都是 `rst:0xc (SW_CPU_RESET)`，序列埠沒有 brownout 或 panic 訊息。第 1 次之後 `machine.reset_cause()` 回 5（`SOFT_RESET`）。原因還沒確定。
+兩次的開機訊息都是 `rst:0xc (SW_CPU_RESET)`，序列埠沒有 brownout 或 panic 訊息。
+
+### 重開機原因
+
+| 實驗 | 結果 |
+|---|---|
+| 同樣的 PWM 時序輸出到沒接舵機的 GPIO（`pwm_control_test.py`） | 第 1 次 index 0 就重開；之後重跑 2 次（含建構方式不同的 `_b` 版）都完整跑完 |
+| 沒接舵機的 GPIO 以 50 Hz 連續改 300 次 duty（`pwm_stress_ns.py`、`pwm_stress_u16.py`） | 都跑完 |
+| mpremote 執行只印時間的迴圈 40 秒（`idle_tick.py`） | 跑完 |
+| 不連 mpremote，被動錄序列埠 40 秒 | 沒有重開 |
+| 指令伺服器實際驅動舵機（docs/03） | 6 個動作都在舵機起動後 0.4 到 1.3 秒內重開 |
+
+`machine.reset_cause()` 的對應（MicroPython v1.24.1 `ports/esp32/modmachine.c`）：soft reset 後一律回 5；`ESP_RST_POWERON` 與 `ESP_RST_BROWNOUT` 都回 1。mpremote 執行前會先 soft reset，所以用 mpremote 讀到的 5 不能當證據。指令伺服器開機時自己讀，舵機觸發的重開之後讀到 1，而 ROM 印的是 `rst:0xc` 不是上電，推斷是 brownout。一次重開之後另有一次 `Guru Meditation Error: Core 0 panic'ed (StoreProhibited)`，沒有再追。
+
+結論：只有舵機起動時才會穩定重開，原因推斷是 USB 供電不足觸發 brownout。對照組第 1 次的重開，發生在舵機測試重開之後不久，當時舵機訊號腳浮接，舵機可能在抖動。`tools/mpy/boot.py` 開機就把 8 個訊號腳拉低。
+
+### 原廠影片 4 的供電數字
+
+影片中說明文字檔的內容：USB 2.0 輸出 500 mA、USB 3.0 輸出 900 mA；ESP32 開 Wi-Fi 收發時 150 到 260 mA；SG90 待機 5 到 10 mA、帶負載運轉 200 到 250 mA、卡住時 500 到 700 mA；整台以每顆 250 mA 估，約需 250 × 9 = 2250 mA。原廠的接法是機身底下裝一顆鋰電池接到擴充板的電池接頭，另配一片 USB-C 充電模組。
 
 ## 感測器
 

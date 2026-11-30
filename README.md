@@ -9,6 +9,7 @@ ESP32 加 8 顆 SG90 舵機的小型四足機器人。本 repo 用 Rust 重寫�
 | 關卡 | 內容 | 狀態 |
 |---|---|---|
 | 盤點 | 晶片、flash、出廠韌體、供電、接腳 | 完成，見 [docs/01](docs/01-device-recon.md) |
+| 亮亮轉達 | 指令介面協定、`quad_control` 工具、模擬腳本；暫時版伺服器跑在 MicroPython | 乾跑模擬通過；實際驅動舵機時 USB 供電不足會重開機；Wi-Fi 路徑未測，見 [docs/03](docs/03-liangliang-relay.md) |
 | R0 | 鎖版 Rust 工具鏈，hello world | 未開始 |
 | R1 | 舵機驅動與校正 | 未開始 |
 | R2 | 控制迴圈與動作排程 | 未開始 |
@@ -21,10 +22,13 @@ ESP32 加 8 顆 SG90 舵機的小型四足機器人。本 repo 用 Rust 重寫�
 ## 目錄
 
 ```
-docs/                盤點與規劃
-tools/mpytool/       鎖版 mpremote、esptool 映像
-tools/mpy.sh         在容器內執行 mpremote
-tools/scripts/       序列埠錄製與判讀
+docs/                  盤點、規劃、亮亮轉達
+rust/Dockerfile        鎖版 Rust for Xtensa 工具鏈（ESP-IDF v5.5.5）
+tools/mpytool/         鎖版 mpremote、esptool 映像
+tools/mpy.sh           在容器內執行 mpremote
+tools/mpy/             板上程式：暫時版指令伺服器、舵機與 PWM 測試
+tools/liangliang-sim.sh  模擬亮亮送指令
+tools/scripts/         序列埠錄製與判讀、Wi-Fi 設定寫入
 ```
 
 所有建置、燒錄與分析都在 Docker 內執行，規則見 [AGENTS.md](AGENTS.md)。
