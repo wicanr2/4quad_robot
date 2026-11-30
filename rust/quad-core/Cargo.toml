@@ -1,0 +1,9 @@
+[package]
+name = "quad-core"
+version = "0.1.0"
+edition = "2021"
+description = "四足機器人不依賴硬體的核心：舵機換算、步態、動作排程、指令介面協定"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

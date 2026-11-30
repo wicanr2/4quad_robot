@@ -22,7 +22,7 @@
 | `{"cmd":"servo","index":0,"deg":90}` | 校正用，單顆舵機轉到絕對角度。忙碌時拒絕 |
 | `{"cmd":"mode","dry_run":true}` | 乾跑模式：照常排隊與計時，不驅動舵機 |
 
-動作名稱只收白名單：`forward`、`backward`、`turn_left`、`turn_right`、`omni_walk`、`dance`、`front_back`、`moonwalk`、`up_down`、`push_up`、`wave_hand`、`hide`、`hello`、`scared`、`home`。其他名稱回 `unknown action` 並附上可用清單。暫時版的動作沿用原廠 `quad.py`，`hello`、`scared`、`home` 不能中途停。
+動作名稱只收白名單：`forward`、`backward`、`turn_left`、`turn_right`、`dance`、`front_back`、`moonwalk`、`up_down`、`push_up`、`wave_hand`、`hide`、`hello`、`scared`、`home`。其他名稱回 `unknown action` 並附上可用清單。原廠的 `omni_walk` 有單位混用的疑似錯誤（docs/01），沒有收錄。暫時版的動作沿用原廠 `quad.py`，`hello`、`scared`、`home` 不能中途停；Rust 版任何動作都能在下一格（20 ms）停下。
 
 ## quad_control 工具
 
@@ -59,9 +59,15 @@ tools/liangliang-sim.sh tcp <IP:9001> [--dry-run]  經 Wi-Fi，主機要和四�
 
 | 模式 | 傳輸 | 結果 |
 |---|---|---|
-| 乾跑 | USB | 10/10 通過，沒有重開機，`done` 從 0 到 6 |
-| 實際驅動舵機 | USB | 6 個動作都在開始後 0.4 到 1.3 秒內重開機，沒有一個做完（見 docs/01「供電」） |
-| 任一 | TCP | 未測。測試時手機熱點掃不到，主機也不在同一個網段 |
+| 韌體 | 模式 | 傳輸 | 結果 |
+|---|---|---|---|
+| MicroPython 暫時版 | 乾跑 | USB | 10/10 通過，沒有重開機，`done` 從 0 到 6 |
+| MicroPython 暫時版 | 實際驅動舵機 | USB | 6 個動作都在開始後 0.4 到 1.3 秒內重開機，沒有一個做完 |
+| Rust R1 | 乾跑 | USB | 10/10 通過，沒有重開機 |
+| Rust R1 | 實際驅動舵機 | USB | 舵機逐顆接上到第 7 顆時 brownout，動作還沒開始 |
+| 任一 | 任一 | TCP | 未測。測試時手機熱點掃不到，主機也不在同一個網段 |
+
+實際驅動失敗的原因是供電，見 docs/01「供電」。
 
 乾跑模式的細項：
 

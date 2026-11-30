@@ -1,0 +1,3 @@
+# ESP32 是 Xtensa 架構，用 espup 安裝的 esp 工具鏈（esp-rs/rust-build v1.100.0.0）
+[toolchain]
+channel = "esp"

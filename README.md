@@ -10,8 +10,8 @@ ESP32 加 8 顆 SG90 舵機的小型四足機器人。本 repo 用 Rust 重寫�
 |---|---|---|
 | 盤點 | 晶片、flash、出廠韌體、供電、接腳 | 完成，見 [docs/01](docs/01-device-recon.md) |
 | 亮亮轉達 | 指令介面協定、`quad_control` 工具、模擬腳本；暫時版伺服器跑在 MicroPython | 乾跑模擬通過；實際驅動舵機時 USB 供電不足會重開機；Wi-Fi 路徑未測，見 [docs/03](docs/03-liangliang-relay.md) |
-| R0 | 鎖版 Rust 工具鏈，hello world | 未開始 |
-| R1 | 舵機驅動與校正 | 未開始 |
+| R0 | 鎖版 Rust 工具鏈，hello world | 完成 |
+| R1 | 舵機驅動、控制迴圈、USB 與 TCP 指令介面、校正 | 韌體完成，乾跑模擬通過；實際驅動卡在供電 |
 | R2 | 控制迴圈與動作排程 | 未開始 |
 | R3 | 單腳逆運動學 | 未開始 |
 | R4 | Wi-Fi 指令介面、控制頁、遊戲手把 | 未開始 |
@@ -24,6 +24,10 @@ ESP32 加 8 顆 SG90 舵機的小型四足機器人。本 repo 用 Rust 重寫�
 ```
 docs/                  盤點、規劃、亮亮轉達
 rust/Dockerfile        鎖版 Rust for Xtensa 工具鏈（ESP-IDF v5.5.5）
+rust/build.sh          在容器內編譯韌體，輸出合併映像
+rust/flash.sh          在容器內燒錄
+rust/firmware/         ESP32 韌體：舵機、控制迴圈、USB 與 TCP 指令介面
+rust/quad-core/        步態、動作排程、指令協定，主機上跑單元測試
 tools/mpytool/         鎖版 mpremote、esptool 映像
 tools/mpy.sh           在容器內執行 mpremote
 tools/mpy/             板上程式：暫時版指令伺服器、舵機與 PWM 測試

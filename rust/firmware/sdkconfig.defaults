@@ -1,0 +1,11 @@
+# Rust 的 main task 需要比 C 預設大的 stack
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
+
+# 1 ms tick，控制迴圈每 20 ms 一格時計時誤差小
+CONFIG_FREERTOS_HZ=1000
+
+# 4 MB flash，自訂分割表（esp-idf-sys 在自己的專案目錄解析路徑，要寫容器內的絕對路徑）
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="/work/firmware/partitions.csv"

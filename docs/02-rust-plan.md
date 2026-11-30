@@ -17,27 +17,24 @@
 |---|---|---|
 | 執行環境 | std，`esp-idf-svc`，target `xtensa-esp32-espidf` | esp-idf-template README 列出 ESP32 的 target；xiaozhi-5cm 在 C3 上用同一套 |
 | 工具鏈 | Rust for Xtensa（[esp-rs/rust-build](https://github.com/esp-rs/rust-build)），以 `espup` 安裝，包成鎖版 Docker 映像 | ESP32 是 Xtensa 架構，stock Rust 不支援，要用 Espressif 的分支。2026-11-30 查到 rust-build 最新 `v1.100.0.0`、espup 最新 `v0.19.0` |
-| ESP-IDF 版本 | R0 決定 | xiaozhi-5cm 在 C3 用 v6.1，Xtensa 上能否用同版要在 R0 驗證 |
+| ESP-IDF 版本 | v5.5.5 | esp-idf-svc CI 對 `xtensa-esp32-espidf` 測 v5.3.6 到 v6.1；選 v5 系列，避開 v6 的 picolibc 設定 |
 | 舵機 PWM | LEDC，8 個通道，50 Hz | ESP32 的 LEDC 有硬體 PWM，8 顆舵機不佔 CPU |
 | 燒錄 | espflash，在容器內執行 | xiaozhi-5cm 用 espflash 4.7.0 |
 
 ## 架構
 
 ```
-firmware/        ESP32 韌體（esp-idf-svc）
-  servo          LEDC 驅動，角度限幅後轉脈寬
-  control        50 Hz 控制迴圈，執行 quad-core 算出的關節角度
-  ctl            TCP 指令介面、USB 序列指令
-  web            控制頁與 WebSocket
-  wifi           AP 與 STA
-quad-core/       不依賴硬體的純 Rust，主機上可跑單元測試
-  joint          index、腳、關節、校正值（trim、方向、角度上下限）
-  kinematics     單腳逆運動學
-  gait           步態產生器：時間 → 8 個關節角度
-  motion         動作排程：指令佇列、中斷、平滑過渡
-host/            主機端工具，都在 Docker 內執行
-  ctl            指令介面客戶端
-  ros2           ROS 2 bridge node，轉發 topic 與指令介面
+rust/firmware/     ESP32 韌體（esp-idf-svc）
+  servo.rs         LEDC 50 Hz、14 位元，8 個通道；duty 0 時舵機不出力
+  control.rs       共用狀態、指令處理、50 Hz 控制迴圈；舵機逐顆接上
+  console.rs       USB 指令介面（UART0）
+  net.rs           Wi-Fi STA（一直重試到連上）與 TCP 9001 指令介面
+rust/quad-core/    不依賴硬體的純 Rust，主機上跑單元測試
+  servo.rs         角度轉脈寬、trim、限幅
+  gait.rs          原廠步態參數：正弦振盪與關鍵影格
+  motion.rs        動作排程：佇列、stop、平滑過渡
+  protocol.rs      指令介面 JSON 解析，錯誤訊息與暫時版相同
+規劃中             單腳逆運動學（R3）、控制頁與 WebSocket（R4）、主機端 ROS 2 bridge（R5）
 ```
 
 控制迴圈每 20 ms 跑一次，與舵機 PWM 週期相同。所有介面只把指令丟進佇列，由控制迴圈取用，所以指令都不阻塞，stop 在下一格就生效。
@@ -58,6 +55,32 @@ host/            主機端工具，都在 Docker 內執行
 | R5 ROS 2 | 主機端 bridge node，`cmd_vel` 轉成速度指令 | `ros2 topic pub /cmd_vel` 可讓機器人走動 |
 
 R2 起舵機要長時間出力，先解決供電（見 docs/01「供電」），否則會持續 brownout 重開機。
+
+## 進度
+
+### R0 工具鏈（2026-11-30 通過）
+
+- 映像 `quad-rust:esp1.100-idf5.5.5`（`rust/Dockerfile`）：`espressif/idf:v5.5.5` 加 espup 0.19.0 安裝的 Xtensa 工具鏈 `rustc 1.100.0-nightly (1.100.0.0)`、esp-clang 22.1.4、`ldproxy 0.3.5`、`espflash 4.7.0`。
+- espup 的環境檔寫到 `/opt/export-esp.sh`，`LIBCLANG_PATH` 指向 `/opt/rustup/...`，非 root 使用者讀得到。
+- hello world：app 386,032 bytes（3 MB 分割區的 12%），開機正常，free heap 292,900 bytes。第一次完整編譯 2 分 45 秒。
+- `quad-core` 在同一映像用 stable 工具鏈跑主機單元測試，22 項通過。
+
+### R1 舵機與校正（進行中）
+
+已完成：
+
+- `servo.rs`：LEDC timer0 50 Hz、14 位元（`max_duty` 16384），8 個低速通道。
+- `control.rs`：20 ms 控制迴圈，執行 quad-core 的動作排程；收到第一個動作或單顆舵機指令後，舵機每 150 ms 接上一顆，全部接上才開始動作。實測一格最長 1.5 ms。
+- `console.rs`：USB 指令介面。`uart_driver_install` 加 `uart_vfs_dev_use_driver(0)` 讓 stdin 阻塞讀行。
+- `net.rs`：Wi-Fi 掃描到目標才連，掃不到每 5 秒重掃；連上後開 TCP 9001。
+- app 1,135,792 bytes（36%），free heap 約 196 KB。
+- `tools/liangliang-sim.sh usb --dry-run` 對 Rust 韌體 10/10 通過（docs/03）。
+
+未完成，卡在供電：實際驅動時接到第 7 顆就 brownout（docs/01）。index 與腳位的對應、trim 存 NVS 都要等供電解決。
+
+注意：`espflash save-image` 合併映像時用它內建的 2nd stage bootloader（開機 log 顯示 ESP-IDF v6.1），app 是 v5.5.5。目前開機正常，之後改用 ESP-IDF 自己編出的 bootloader。
+
+切換 `build.sh` 的掛載路徑後，esp-idf-sys 的 CMake 建置目錄還記著舊路徑，報 `Failed to list cmake-file-api reply directory`；`cargo clean -p esp-idf-sys --release` 後正常。
 
 ## 聲控
 

@@ -94,7 +94,9 @@ Wi-Fi：`tools/scripts/push_wifi.py` 把 `device.env` 的帳密寫成板上的 `
 
 `machine.reset_cause()` 的對應（MicroPython v1.24.1 `ports/esp32/modmachine.c`）：soft reset 後一律回 5；`ESP_RST_POWERON` 與 `ESP_RST_BROWNOUT` 都回 1。mpremote 執行前會先 soft reset，所以用 mpremote 讀到的 5 不能當證據。指令伺服器開機時自己讀，舵機觸發的重開之後讀到 1，而 ROM 印的是 `rst:0xc` 不是上電，推斷是 brownout。一次重開之後另有一次 `Guru Meditation Error: Core 0 panic'ed (StoreProhibited)`，沒有再追。
 
-結論：只有舵機起動時才會穩定重開，原因推斷是 USB 供電不足觸發 brownout。對照組第 1 次的重開，發生在舵機測試重開之後不久，當時舵機訊號腳浮接，舵機可能在抖動。`tools/mpy/boot.py` 開機就把 8 個訊號腳拉低。
+Rust 韌體（R1）確認了這個推斷：舵機以 150 ms 間隔逐顆接上、停在 90 度，機身架高，Wi-Fi 在背景每 5 秒掃描一次。接到第 7 顆（index 6）時序列埠印出 `E BOD: Brownout detector was triggered`，重開後 `esp_reset_reason()` 為 `ESP_RST_BROWNOUT`。
+
+結論：只接 USB 時，舵機一出力就 brownout。對照組第 1 次的重開，發生在舵機測試重開之後不久，當時舵機訊號腳浮接，舵機可能在抖動。`tools/mpy/boot.py` 開機就把 8 個訊號腳拉低。
 
 ### 原廠影片 4 的供電數字
 

@@ -23,7 +23,7 @@ HOSTNAME = "quad"
 # 有 steps 的是每步時間；hello、scared、home 是整個動作的時間
 DRY_MS = {
     "forward": 800, "backward": 800, "turn_left": 1000, "turn_right": 1000,
-    "omni_walk": 1000, "dance": 2000, "front_back": 1000, "moonwalk": 2000,
+    "dance": 2000, "front_back": 1000, "moonwalk": 2000,
     "up_down": 2000, "push_up": 2000, "wave_hand": 2000, "hide": 2000,
     "hello": 2000, "scared": 2600, "home": 500,
 }
@@ -34,7 +34,6 @@ ACTIONS = {
     "backward": ("backward", True),
     "turn_left": ("turn_L", True),
     "turn_right": ("turn_R", True),
-    "omni_walk": ("omni_walk", True),
     "dance": ("dance", True),
     "front_back": ("front_back", True),
     "moonwalk": ("moonwalk_L", True),

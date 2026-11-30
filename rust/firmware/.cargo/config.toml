@@ -1,0 +1,17 @@
+[build]
+target = "xtensa-esp32-espidf"
+
+[target.xtensa-esp32-espidf]
+linker = "ldproxy"
+# ESP-IDF v5 的 time_t 是 64 位元
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32"
+ESP_IDF_VERSION = "v5.5.5"
+# 使用容器內已安裝的 ESP-IDF（$IDF_PATH），不另外下載
+ESP_IDF_TOOLS_INSTALL_DIR = "fromenv"
+ESP_IDF_SDKCONFIG_DEFAULTS = "sdkconfig.defaults"

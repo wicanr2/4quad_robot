@@ -232,7 +232,8 @@ def main():
     st, _ = req({"cmd": "status"})
     print("結束狀態:", json.dumps(st, ensure_ascii=False))
     print("模式:", "乾跑（不驅動舵機）" if st.get("dry_run") else "實際驅動舵機")
-    resets = [l for _, l in link.logs if "reset_cause" in l]
+    # MicroPython 暫時版開機印 reset_cause，Rust 版印 boot, reset_reason=
+    resets = [l for _, l in link.logs if "reset_cause" in l or "boot, reset_reason=" in l]
     print("期間板子重開機次數:", len(resets))
     for t, l in link.logs:
         print("  log %.1f %s" % (t - t0, l))

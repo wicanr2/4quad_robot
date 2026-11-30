@@ -15,7 +15,7 @@ ESP32 加 8 顆 SG90 舵機的四足機器人，用 Rust 重寫韌體，做出�
 | 舵機 | SG90 × 8，每腳 2 顆：H 在內側水平擺動，L 在外側抬腿 |
 | 舵機 GPIO | index 0 到 7 依序為 12、16、25、18、13、17、26、19 |
 | 出廠韌體 | Arduino-ESP32，序列埠 9600 鮑率，AP 模式加 HTTP `POST /control`。已備份後清除 |
-| 目前韌體 | MicroPython v1.24.1，跑 `tools/mpy/quadctl.py` 暫時版指令伺服器（協定見 docs/03） |
+| 目前韌體 | Rust R1（`rust/firmware`）。協定見 docs/03；MicroPython 暫時版 `tools/mpy/quadctl.py` 協定相同，可用官方 v1.24.1 韌體換回 |
 | 感測器 | 沒有麥克風、IMU 或測距元件 |
 
 量測方法、來源與接腳細節見 `docs/01-device-recon.md`。
