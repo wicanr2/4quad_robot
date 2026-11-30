@@ -7,6 +7,7 @@ pub mod kinematics;
 pub mod motion;
 pub mod protocol;
 pub mod servo;
+pub mod settings;
 
 /// 舵機數量
 pub const JOINTS: usize = 8;

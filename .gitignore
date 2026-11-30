@@ -17,3 +17,4 @@ device.env
 target/
 .embuild/
 __pycache__/
+logs/

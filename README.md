@@ -11,13 +11,13 @@ ESP32 加 8 顆 SG90 舵機的小型四足機器人。本 repo 用 Rust 重寫�
 | 盤點 | 晶片、flash、出廠韌體、供電、接腳 | 完成，見 [docs/01](docs/01-device-recon.md) |
 | 亮亮轉達 | 指令介面協定、亮亮的 `quad_control` 工具（xiaozhi-5cm）、mDNS `quad.local` | 實機語音轉達通過，使用者說話與喇叭播合成語音都成功；延遲多在模型先說話，見 [docs/03](docs/03-liangliang-relay.md) |
 | R0 | 鎖版 Rust 工具鏈，hello world | 完成 |
-| R1 | 舵機驅動、控制迴圈、USB 與 TCP 指令介面、校正 | 完成。腳位依接線圖、機械歸零完成；左後水平舵機（index 4）耗電異常待更換；trim 存 NVS 未做 |
+| R1 | 舵機驅動、控制迴圈、USB 與 TCP 指令介面、校正 | 完成。腳位依接線圖、機械歸零完成；mode 設定存 NVS；左後水平舵機（index 4）耗電異常待更換；校正 trim 存 NVS 未做 |
 | R2 | 控制迴圈與動作排程 | 完成：原廠步態移植、佇列、stop、速度與轉速限制、尖峰電流對策；機身架高時實機跑過 |
 | R3 | 單腳逆運動學 | 模型、主機單元測試、架高上機驗證完成；爬行步態 `walk`、`walk_back` 架高驗證通過；落地行走未做（待更換 index 4） |
 | R4 | Wi-Fi 指令介面、控制頁、遊戲手把 | TCP 9001 指令介面完成；控制頁與遊戲手把未開始 |
 | R5 | ROS 2 bridge | 未開始 |
 
-各關內容與過關條件見 [docs/02](docs/02-rust-plan.md)。
+各關內容與過關條件見 [docs/02](docs/02-rust-plan.md)，驗證項目與結果見 [docs/05](docs/05-verification.md)。
 
 ## 腳部尺寸
 
@@ -36,7 +36,7 @@ ESP32 加 8 顆 SG90 舵機的小型四足機器人。本 repo 用 Rust 重寫�
 ## 目錄
 
 ```
-docs/                  盤點、規劃、亮亮轉達
+docs/                  盤點、規劃、亮亮轉達、運動學、驗證
 rust/Dockerfile        鎖版 Rust for Xtensa 工具鏈（ESP-IDF v5.5.5）
 rust/build.sh          在容器內編譯韌體，輸出合併映像
 rust/flash.sh          在容器內燒錄

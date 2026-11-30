@@ -7,12 +7,16 @@ use std::{
 };
 
 use anyhow::Result;
-use esp_idf_svc::sys;
+use esp_idf_svc::{
+    nvs::{EspNvs, NvsDefault},
+    sys,
+};
 use quad_core::{
     motion::{limit_moving, slew_budget, EnqueueError, Scheduler},
     protocol::{error, parse_line, with_id, Command},
     kinematics,
     servo::Calibration,
+    settings::{self, Settings},
     Pose, HOME, JOINTS,
 };
 use serde_json::{json, Value};
@@ -29,6 +33,9 @@ pub const ATTACH_GAP: Duration = Duration::from_millis(300);
 pub const DEFAULT_SLEW_DEG_PER_S: f32 = 240.0;
 /// 8 顆轉速總和上限預設值（度/秒），可用 mode 的 budget 調整。4000 等於不限制
 pub const DEFAULT_BUDGET_DEG_PER_S: f32 = 4000.0;
+/// 設定存在 NVS 的 namespace 與 key
+pub const NVS_NAMESPACE: &str = "quad";
+const NVS_KEY: &str = "mode";
 
 pub struct State {
     pub sched: Scheduler,
@@ -51,12 +58,28 @@ pub struct State {
     pub max_moving: u8,
     /// 停用的關節：不輸出 PWM，舵機不出力
     pub disabled: [bool; JOINTS],
+    /// NVS；開不了就是 None，設定只在這次開機有效
+    pub store: Option<EspNvs<NvsDefault>>,
+    /// NVS 裡目前存的設定
+    pub saved: Settings,
+    /// 設定改了、還沒寫進 NVS。控制迴圈在排程器閒置時才寫：寫 flash 會讓控制迴圈停約 22 ms（docs/05）
+    pub persist_pending: bool,
 }
 
 pub type Shared = Arc<Mutex<State>>;
 
-pub fn new_state(reset_reason: &'static str) -> Shared {
-    Arc::new(Mutex::new(State {
+pub fn new_state(reset_reason: &'static str, store: Option<EspNvs<NvsDefault>>) -> Shared {
+    let mut buf = [0u8; settings::LEN];
+    let loaded = store
+        .as_ref()
+        .and_then(|s| s.get_blob(NVS_KEY, &mut buf).ok().flatten())
+        .and_then(Settings::decode);
+    match &loaded {
+        Some(v) => log::info!("settings: 從 NVS 載入 {v:?}"),
+        None => log::info!("settings: 沒有存過，用預設值"),
+    }
+    let saved = loaded.unwrap_or_default();
+    let mut st = State {
         sched: Scheduler::new(),
         calib: Calibration::default(),
         dry_run: false,
@@ -72,7 +95,12 @@ pub fn new_state(reset_reason: &'static str) -> Shared {
         stagger: false,
         max_moving: JOINTS as u8,
         disabled: [false; JOINTS],
-    }))
+        store,
+        saved,
+        persist_pending: false,
+    };
+    st.apply(&saved);
+    Arc::new(Mutex::new(st))
 }
 
 pub fn now_ms() -> u64 {
@@ -85,6 +113,58 @@ fn rssi() -> Option<i8> {
 }
 
 impl State {
+    fn apply(&mut self, s: &Settings) {
+        self.sched.set_speed(s.speed);
+        self.slew_dps = s.slew_dps;
+        self.budget_dps = s.budget_dps;
+        self.stagger = s.stagger;
+        self.max_moving = s.max_moving;
+        self.disabled = s.disabled;
+    }
+
+    fn current(&self) -> Settings {
+        Settings {
+            disabled: self.disabled,
+            stagger: self.stagger,
+            max_moving: self.max_moving,
+            slew_dps: self.slew_dps,
+            budget_dps: self.budget_dps,
+            speed: self.sched.speed(),
+        }
+    }
+
+    /// mode 指令之後呼叫：設定有變就標成待存，回傳給指令的狀態。不在這裡寫 flash
+    fn mark_persist(&mut self) -> &'static str {
+        if self.store.is_none() {
+            return "unavailable";
+        }
+        self.persist_pending = self.current() != self.saved;
+        if self.persist_pending { "pending" } else { "unchanged" }
+    }
+
+    /// 控制迴圈每格呼叫：有待存的設定且排程器閒置（機器人靜止）時寫進 NVS
+    fn persist_if_idle(&mut self) {
+        if !self.persist_pending || self.sched.busy() || !self.sched.queued().is_empty() {
+            return;
+        }
+        self.persist_pending = false;
+        let cur = self.current();
+        if cur == self.saved {
+            return;
+        }
+        let Some(store) = self.store.as_ref() else { return };
+        match store.set_blob(NVS_KEY, &cur.encode()) {
+            Ok(()) => {
+                self.saved = cur;
+                log::info!("settings: 已存入 NVS {cur:?}");
+            }
+            Err(e) => {
+                self.errors += 1;
+                log::warn!("settings: 寫入 NVS 失敗：{e:?}");
+            }
+        }
+    }
+
     fn status(&mut self) -> Value {
         let lag = core::mem::take(&mut self.max_lag_deg);
         let mut v = json!({
@@ -108,6 +188,7 @@ impl State {
             "reset_reason": self.reset_reason,
             "free_heap": unsafe { sys::esp_get_free_heap_size() },
             "max_loop_us": self.max_loop_us,
+            "persist_pending": self.persist_pending,
         });
         if let Some(ip) = &self.ip {
             v["ip"] = json!(ip);
@@ -161,7 +242,10 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled } => {
+        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset } => {
+            if reset {
+                s.apply(&Settings::default());
+            }
             if let Some(d) = dry_run {
                 if s.sched.busy() && d != s.dry_run {
                     return error("busy");
@@ -195,6 +279,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
                 "stagger": s.stagger,
                 "max_moving": s.max_moving,
                 "disabled": (0..JOINTS).filter(|&j| s.disabled[j]).collect::<Vec<_>>(),
+                "persist": s.mark_persist(),
             })
         }
     }
@@ -228,6 +313,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
                 let ready = s.dry_run || (0..JOINTS).all(|j| disabled[j] || servos.is_on(j));
                 // 舵機還沒全部接上前不推進排程，動作等全部接上才開始
                 let target = if ready || !s.engaged { s.sched.tick(now_ms()) } else { s.sched.pose() };
+                s.persist_if_idle();
                 s.attached = servos.attached();
                 let dt = PERIOD.as_secs_f32();
                 (

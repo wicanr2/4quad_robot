@@ -35,6 +35,8 @@ pub enum Command {
         max_moving: Option<u8>,
         /// 停用的關節（不輸出 PWM，舵機不出力）；空陣列表示全部啟用
         disabled: Option<[bool; JOINTS]>,
+        /// 回復預設值（並清掉 NVS 裡存的設定）。同一行的其他欄位在回復之後套用
+        reset: bool,
     },
 }
 
@@ -56,6 +58,7 @@ struct Raw {
     stagger: Option<Value>,
     max_moving: Option<Value>,
     disabled: Option<Value>,
+    reset: Option<Value>,
 }
 
 /// 一行解析的結果：請求的 id（回應要原樣帶回）與指令或錯誤回應
@@ -217,6 +220,10 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
                     Some(mask)
                 }
             };
+            let reset = match &r.reset {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| error("reset must be true or false"))?,
+            };
             Ok(Command::Mode {
                 dry_run: r.dry_run.as_ref().and_then(Value::as_bool),
                 speed,
@@ -225,6 +232,7 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
                 stagger,
                 max_moving,
                 disabled,
+                reset,
             })
         }
         _ => Err(error("unknown cmd")),
@@ -253,11 +261,11 @@ mod tests {
             Ok(Command::Action { action: Action::Hello, steps: DEFAULT_STEPS })
         );
         assert_eq!(cmd(r#"{"cmd":"servo","index":7,"deg":200}"#), Ok(Command::Servo { index: 7, deg: 180 }));
-        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: None }));
-        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None, stagger: None, max_moving: None, disabled: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false }));
+        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false }));
         assert_eq!(
             cmd(r#"{"cmd":"mode","slew":120,"budget":400}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, max_moving: None, disabled: None })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, max_moving: None, disabled: None, reset: false })
         );
         assert_eq!(cmd(r#"{"cmd":"auth","token":"abc"}"#), Ok(Command::Auth { token: "abc".into() }));
         assert_eq!(cmd(r#"{"cmd":"stance"}"#), Ok(Command::Stance { z: -55.0, fwd: [0.0; 4] }));
@@ -295,15 +303,17 @@ mod tests {
         mask[4] = true;
         assert_eq!(
             cmd(r#"{"cmd":"mode","stagger":true,"max_moving":3,"disabled":[4]}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: Some(true), max_moving: Some(3), disabled: Some(mask) })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: Some(true), max_moving: Some(3), disabled: Some(mask), reset: false })
         );
         assert_eq!(
             cmd(r#"{"cmd":"mode","disabled":[]}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: Some([false; JOINTS]) })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: Some([false; JOINTS]), reset: false })
         );
         assert_eq!(cmd(r#"{"cmd":"mode","max_moving":0}"#).unwrap_err()["error"], "max_moving must be 1..8");
         assert_eq!(cmd(r#"{"cmd":"mode","disabled":[8]}"#).unwrap_err()["error"], "disabled must be an array of index 0..7");
         assert_eq!(cmd(r#"{"cmd":"mode","stagger":1}"#).unwrap_err()["error"], "stagger must be true or false");
+        assert!(matches!(cmd(r#"{"cmd":"mode","reset":true}"#), Ok(Command::Mode { reset: true, .. })));
+        assert_eq!(cmd(r#"{"cmd":"mode","reset":"yes"}"#).unwrap_err()["error"], "reset must be true or false");
         assert_eq!(cmd(&"x".repeat(MAX_LINE + 1)).unwrap_err()["error"], "line too long");
     }
 

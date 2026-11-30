@@ -57,7 +57,15 @@ fn main() -> anyhow::Result<()> {
             pins.gpio19.into(),
         ],
     )?;
-    let state = control::new_state(reason);
+    // mode 指令設過的值存在 NVS（namespace quad、key mode），重開機後套用
+    let store = match esp_idf_svc::nvs::EspNvs::new(nvs.clone(), control::NVS_NAMESPACE, true) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!("settings: 開不了 NVS：{e:?}");
+            None
+        }
+    };
+    let state = control::new_state(reason, store);
     control::spawn(state.clone(), servos)?;
 
     if config::WIFI_SSID.is_empty() {
