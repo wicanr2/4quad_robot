@@ -326,6 +326,23 @@ pub fn slew(prev: &Pose, target: &Pose, max_step: f32) -> Pose {
     out
 }
 
+/// 轉速限制加上總量上限：每個關節一格最多變化 max_step 度；
+/// 8 個關節的變化量總和超過 max_total 時，全部等比例縮小，關節之間的相對動作不變。
+/// 多顆舵機同時轉動時電流疊加，總量上限用來壓低電源的尖峰負載。
+pub fn slew_budget(prev: &Pose, target: &Pose, max_step: f32, max_total: f32) -> Pose {
+    let limited = slew(prev, target, max_step);
+    let total: f32 = (0..JOINTS).map(|i| (limited[i] - prev[i]).abs()).sum();
+    if total <= max_total || total == 0.0 {
+        return limited;
+    }
+    let k = max_total / total;
+    let mut out = *prev;
+    for i in 0..JOINTS {
+        out[i] = prev[i] + (limited[i] - prev[i]) * k;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +512,32 @@ mod tests {
         assert_eq!(out[1], 88.0);
         assert_eq!(out[2], 85.2);
         assert_eq!(out[3], 90.0);
+    }
+
+    #[test]
+    fn slew_budget_scales_all_joints_together() {
+        let prev = HOME;
+        let target = [100.0, 80.0, 95.0, 90.0, 90.0, 90.0, 90.0, 90.0];
+        // 每顆限 8 度：變化 10 先被壓成 8，加上 -8、5，總和 21；總量限 10.5 時全部減半
+        let out = slew_budget(&prev, &target, 8.0, 10.5);
+        assert!((out[0] - 94.0).abs() < 1e-4);
+        assert!((out[1] - 86.0).abs() < 1e-4);
+        assert!((out[2] - 92.5).abs() < 1e-4);
+        assert_eq!(out[3], 90.0);
+        // 總量足夠時與 slew 相同
+        assert_eq!(slew_budget(&prev, &target, 8.0, 100.0), slew(&prev, &target, 8.0));
+        // 已到目標時不動
+        assert_eq!(slew_budget(&target, &target, 8.0, 1.0), target);
+    }
+
+    #[test]
+    fn slew_budget_converges() {
+        let mut out = HOME;
+        let target = [40.0, 140.0, 40.0, 140.0, 40.0, 140.0, 40.0, 140.0];
+        for _ in 0..200 {
+            out = slew_budget(&out, &target, 4.8, 10.0);
+        }
+        assert_eq!(out, target);
     }
 
     #[test]

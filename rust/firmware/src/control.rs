@@ -9,7 +9,7 @@ use std::{
 use anyhow::Result;
 use esp_idf_svc::sys;
 use quad_core::{
-    motion::{slew, EnqueueError, Scheduler},
+    motion::{slew_budget, EnqueueError, Scheduler},
     protocol::{error, parse_line, with_id, Command},
     servo::Calibration,
     Pose, HOME, JOINTS,
@@ -23,9 +23,11 @@ pub const PERIOD: Duration = Duration::from_millis(20);
 /// 避免 8 顆舵機同時起動：逐顆接上的間隔。剛接上的舵機會從垂下的角度全速轉到目標角度，
 /// 這一步無法限速（不知道實際位置），間隔要夠讓前一顆轉完
 pub const ATTACH_GAP: Duration = Duration::from_millis(300);
-/// 每顆舵機的轉速上限（度/秒）。原廠步態最快的關節約 190 度/秒（front_back），不受影響；
-/// 平滑接續、stop、單顆指令這類突然的跳動會被限制，降低電流尖峰
-pub const MAX_SLEW_DEG_PER_S: f32 = 240.0;
+/// 每顆舵機的轉速上限預設值（度/秒）。原廠步態最快的關節約 190 度/秒（front_back），不受影響；
+/// 平滑接續、stop、單顆指令這類突然的跳動會被限制，降低電流尖峰。可用 mode 的 slew 調整
+pub const DEFAULT_SLEW_DEG_PER_S: f32 = 240.0;
+/// 8 顆轉速總和上限預設值（度/秒），可用 mode 的 budget 調整。4000 等於不限制
+pub const DEFAULT_BUDGET_DEG_PER_S: f32 = 4000.0;
 
 pub struct State {
     pub sched: Scheduler,
@@ -38,6 +40,10 @@ pub struct State {
     pub ip: Option<String>,
     pub reset_reason: &'static str,
     pub max_loop_us: u32,
+    pub slew_dps: f32,
+    pub budget_dps: f32,
+    /// 上次讀 status 以來，輸出落後排程目標的最大角度（度）
+    pub max_lag_deg: f32,
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -53,6 +59,9 @@ pub fn new_state(reset_reason: &'static str) -> Shared {
         ip: None,
         reset_reason,
         max_loop_us: 0,
+        slew_dps: DEFAULT_SLEW_DEG_PER_S,
+        budget_dps: DEFAULT_BUDGET_DEG_PER_S,
+        max_lag_deg: 0.0,
     }))
 }
 
@@ -66,7 +75,8 @@ fn rssi() -> Option<i8> {
 }
 
 impl State {
-    fn status(&self) -> Value {
+    fn status(&mut self) -> Value {
+        let lag = core::mem::take(&mut self.max_lag_deg);
         let mut v = json!({
             "ok": true,
             "fw": concat!("quad-fw ", env!("CARGO_PKG_VERSION")),
@@ -78,6 +88,9 @@ impl State {
             "uptime_ms": now_ms(),
             "dry_run": self.dry_run,
             "speed": self.sched.speed(),
+            "slew": self.slew_dps,
+            "budget": self.budget_dps,
+            "max_lag_deg": (lag * 10.0).round() / 10.0,
             "attached": self.attached,
             "reset_reason": self.reset_reason,
             "free_heap": unsafe { sys::esp_get_free_heap_size() },
@@ -121,7 +134,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed } => {
+        Command::Mode { dry_run, speed, slew, budget } => {
             if let Some(d) = dry_run {
                 if s.sched.busy() && d != s.dry_run {
                     return error("busy");
@@ -131,7 +144,19 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             if let Some(v) = speed {
                 s.sched.set_speed(v);
             }
-            json!({ "ok": true, "dry_run": s.dry_run, "speed": s.sched.speed() })
+            if let Some(v) = slew {
+                s.slew_dps = v;
+            }
+            if let Some(v) = budget {
+                s.budget_dps = v;
+            }
+            json!({
+                "ok": true,
+                "dry_run": s.dry_run,
+                "speed": s.sched.speed(),
+                "slew": s.slew_dps,
+                "budget": s.budget_dps,
+            })
         }
     }
 }
@@ -152,23 +177,24 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
         let mut last_attach = Instant::now() - ATTACH_GAP;
         // 實際送給舵機的姿勢：排程器的目標姿勢經過轉速限制
         let mut out: Pose = HOME;
-        let max_step = MAX_SLEW_DEG_PER_S * PERIOD.as_secs_f32();
         // 診斷：每 10 秒印一次迭代數、最長迭代、最長單次 PWM 寫入、實際睡眠總時間
         let mut diag_t = Instant::now();
         let (mut d_iter, mut d_max_iter, mut d_max_write, mut d_slept) = (0u32, 0u32, 0u32, 0u64);
         loop {
             let t0 = Instant::now();
             d_iter += 1;
-            let (pose, calib, dry, engaged) = {
+            let (pose, calib, dry, engaged, max_step, max_total) = {
                 let mut s = st.lock().unwrap();
                 let ready = s.dry_run || servos.attached() == JOINTS;
                 // 舵機還沒全部接上前不推進排程，動作等全部接上才開始
                 let target = if ready || !s.engaged { s.sched.tick(now_ms()) } else { s.sched.pose() };
                 s.attached = servos.attached();
-                (target, s.calib, s.dry_run, s.engaged)
+                let dt = PERIOD.as_secs_f32();
+                (target, s.calib, s.dry_run, s.engaged, s.slew_dps * dt, s.budget_dps * dt)
             };
             // 舵機還沒出力時，輸出直接跟著目標，接上時從目標角度開始
-            out = if engaged && !dry { slew(&out, &pose, max_step) } else { pose };
+            out = if engaged && !dry { slew_budget(&out, &pose, max_step, max_total) } else { pose };
+            let lag = (0..JOINTS).map(|j| (pose[j] - out[j]).abs()).fold(0.0f32, f32::max);
             let pose = out;
             if !dry && engaged {
                 let mut err = false;
@@ -193,6 +219,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
             {
                 let mut s = st.lock().unwrap();
                 s.max_loop_us = s.max_loop_us.max(used);
+                s.max_lag_deg = s.max_lag_deg.max(lag);
             }
             d_max_iter = d_max_iter.max(used);
             next += PERIOD;

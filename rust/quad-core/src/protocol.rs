@@ -21,7 +21,7 @@ pub enum Command {
     Action { action: Action, steps: u8 },
     Stop,
     Servo { index: usize, deg: i32 },
-    Mode { dry_run: Option<bool>, speed: Option<f32> },
+    Mode { dry_run: Option<bool>, speed: Option<f32>, slew: Option<f32>, budget: Option<f32> },
 }
 
 #[derive(Deserialize)]
@@ -35,6 +35,8 @@ struct Raw {
     token: Option<Value>,
     dry_run: Option<Value>,
     speed: Option<Value>,
+    slew: Option<Value>,
+    budget: Option<Value>,
 }
 
 /// 一行解析的結果：請求的 id（回應要原樣帶回）與指令或錯誤回應
@@ -58,6 +60,22 @@ pub fn with_id(mut v: Value, id: &Option<Value>) -> Value {
 /// JSON 整數（不收小數與布林）
 fn int(v: &Option<Value>) -> Option<i64> {
     v.as_ref().and_then(Value::as_i64)
+}
+
+/// 每顆舵機轉速上限的可設範圍（度/秒）
+pub const SLEW_RANGE: (f32, f32) = (30.0, 600.0);
+/// 8 顆轉速總和上限的可設範圍（度/秒）
+pub const BUDGET_RANGE: (f32, f32) = (60.0, 4000.0);
+
+/// 選填的數值欄位：沒給回 None，給了要在範圍內
+fn range(v: &Option<Value>, (lo, hi): (f32, f32), msg: &str) -> Result<Option<f32>, Value> {
+    match v {
+        None => Ok(None),
+        Some(v) => match v.as_f64() {
+            Some(x) if (lo as f64..=hi as f64).contains(&x) => Ok(Some(x as f32)),
+            _ => Err(error(msg)),
+        },
+    }
 }
 
 pub fn action_names() -> Vec<&'static str> {
@@ -120,7 +138,9 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
                     _ => return Err(error("speed must be 0.25..1")),
                 },
             };
-            Ok(Command::Mode { dry_run: r.dry_run.as_ref().and_then(Value::as_bool), speed })
+            let slew = range(&r.slew, SLEW_RANGE, "slew must be 30..600")?;
+            let budget = range(&r.budget, BUDGET_RANGE, "budget must be 60..4000")?;
+            Ok(Command::Mode { dry_run: r.dry_run.as_ref().and_then(Value::as_bool), speed, slew, budget })
         }
         _ => Err(error("unknown cmd")),
     }
@@ -148,8 +168,12 @@ mod tests {
             Ok(Command::Action { action: Action::Hello, steps: DEFAULT_STEPS })
         );
         assert_eq!(cmd(r#"{"cmd":"servo","index":7,"deg":200}"#), Ok(Command::Servo { index: 7, deg: 180 }));
-        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None }));
-        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5) }));
+        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None }));
+        assert_eq!(
+            cmd(r#"{"cmd":"mode","slew":120,"budget":400}"#),
+            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0) })
+        );
         assert_eq!(cmd(r#"{"cmd":"auth","token":"abc"}"#), Ok(Command::Auth { token: "abc".into() }));
     }
 
@@ -171,6 +195,8 @@ mod tests {
             let line = format!(r#"{{"cmd":"mode","speed":{bad}}}"#);
             assert_eq!(cmd(&line).unwrap_err()["error"], "speed must be 0.25..1", "{bad}");
         }
+        assert_eq!(cmd(r#"{"cmd":"mode","slew":10}"#).unwrap_err()["error"], "slew must be 30..600");
+        assert_eq!(cmd(r#"{"cmd":"mode","budget":5000}"#).unwrap_err()["error"], "budget must be 60..4000");
         assert_eq!(cmd(&"x".repeat(MAX_LINE + 1)).unwrap_err()["error"], "line too long");
     }
 
