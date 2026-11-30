@@ -184,6 +184,8 @@ def main():
             rebooted = s["uptime_ms"] < last["uptime"]
             last["uptime"] = s["uptime_ms"]
             if rebooted:
+                # 重開機後板子的 done 從 0 重新計數
+                last["done"] = s["done"]
                 return time.time() - t, s, True
             if not s.get("busy") and not s.get("queue"):
                 return time.time() - t, s, False

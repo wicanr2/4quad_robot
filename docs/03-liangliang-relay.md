@@ -66,6 +66,7 @@ tools/liangliang-sim.sh tcp <IP:9001> [--dry-run]  經 Wi-Fi，主機要和四�
 | Rust R1 | 乾跑 | USB | 10/10 通過，沒有重開機 |
 | Rust R1 | 實際驅動舵機 | USB | 舵機逐顆接上到第 7 顆時 brownout，動作還沒開始 |
 | Rust 0.3.0，擴充板加接電源 | 實際驅動舵機，`--speed 0.5` | USB | 5/10。不動舵機的 5 項通過；hello 在半速 brownout，之後速度回到 1.0，其餘動作都 brownout |
+| Rust 0.3.0，左前腳重裝後 | 實際驅動舵機，`--speed 0.5` | USB | 8/10。forward、backward、dance 加 stop、home 完成；hello、turn_right brownout |
 | 任一 | 任一 | TCP | 未測。測試時手機熱點掃不到，主機也不在同一個網段 |
 
 實際驅動失敗的原因是供電，見 docs/01「供電」。
