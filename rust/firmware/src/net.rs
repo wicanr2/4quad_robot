@@ -2,6 +2,7 @@
 //!
 //! 背景執行緒一直試到連上（手機熱點可能比機器人晚開），連上後跑 TCP 伺服器；斷線就重連。
 //! TCP 同時只服務一個連線，第一行必須是 {"cmd":"auth","token":...}，閒置 120 秒斷線。
+//! 連上後以 mDNS 廣播 quad.local 與服務 _quad-ctl._tcp。
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -25,6 +26,17 @@ use crate::{
 };
 
 pub const PORT: u16 = 9001;
+/// mDNS 主機名稱：區網內用 quad.local 找到機器人
+pub const MDNS_HOSTNAME: &str = "quad";
+
+fn start_mdns() -> Result<esp_idf_svc::mdns::EspMdns> {
+    let mut mdns = esp_idf_svc::mdns::EspMdns::take()?;
+    mdns.set_hostname(MDNS_HOSTNAME)?;
+    mdns.set_instance_name("quad")?;
+    mdns.add_service(Some("quad"), "_quad-ctl", "_tcp", PORT, &[])?;
+    log::info!("mdns: {MDNS_HOSTNAME}.local");
+    Ok(mdns)
+}
 
 pub fn spawn(st: Shared, modem: Modem<'static>, sysloop: EspSystemEventLoop, nvs: EspDefaultNvsPartition) -> Result<()> {
     thread::Builder::new().name("net".into()).stack_size(8 * 1024).spawn(move || {
@@ -72,6 +84,14 @@ fn run(st: Shared, modem: Modem<'static>, sysloop: EspSystemEventLoop, nvs: EspD
     let ip = connect(&mut wifi)?;
     log::info!("wifi: connected, ip {ip}");
     st.lock().unwrap().ip = Some(ip);
+    // 要一直持有，drop 就停止廣播
+    let _mdns = match start_mdns() {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("mdns: {e:?}");
+            None
+        }
+    };
 
     if config::CONTROL_TOKEN.is_empty() {
         log::warn!("device.env 沒有 QUAD_CONTROL_TOKEN，不啟動 TCP 指令介面");

@@ -1,6 +1,6 @@
 [package]
 name = "quad-fw"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 resolver = "2"
 
@@ -25,3 +25,7 @@ quad-core = { path = "../quad-core" }
 
 [build-dependencies]
 embuild = "0.33.7"
+
+# mDNS：區網內用 quad.local 找到機器人（亮亮轉達指令時用）。與 xiaozhi-5cm 同版
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/mdns", version = "1.15.1" }

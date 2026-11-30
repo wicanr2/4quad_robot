@@ -28,7 +28,7 @@ rust/firmware/     ESP32 韌體（esp-idf-svc）
   servo.rs         LEDC 50 Hz、14 位元，8 個通道；duty 0 時舵機不出力
   control.rs       共用狀態、指令處理、50 Hz 控制迴圈；舵機逐顆接上
   console.rs       USB 指令介面（UART0）
-  net.rs           Wi-Fi STA（一直重試到連上）與 TCP 9001 指令介面
+  net.rs           Wi-Fi STA（一直重試到連上）、TCP 9001 指令介面、mDNS 廣播 quad.local
 rust/quad-core/    不依賴硬體的純 Rust，主機上跑單元測試
   servo.rs         角度轉脈寬、trim、限幅
   gait.rs          原廠步態參數：正弦振盪與關鍵影格

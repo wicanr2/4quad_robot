@@ -2,7 +2,7 @@
 
 四足機器人沒有麥克風，聲控交給 [xiaozhi-5cm](https://github.com/wicanr2/xiaozhi-5cm) 的亮亮。主人對亮亮說「往前走」，亮亮的 Realtime 模型呼叫 `quad_control` 工具，亮亮把參數轉成一行 JSON，經 Wi-Fi 送到四足機器人的指令介面，再把回應當成工具結果回填，模型用語音回覆主人。
 
-兩台要連同一個 Wi-Fi。四足機器人用 `device.env` 的 `WIFI_SSID` 連線，主機名稱設為 `quad`。
+兩台要連同一個 Wi-Fi。四足機器人用 `device.env` 的 `WIFI_SSID` 連線；Rust 版 0.5.0 起連上後以 mDNS 廣播 `quad.local` 與服務 `_quad-ctl._tcp`，亮亮用名稱找它，不必知道熱點分配的 IP。
 
 ## 指令介面
 
@@ -84,10 +84,19 @@ tools/liangliang-sim.sh tcp <IP:9001> [--dry-run]  經 Wi-Fi，主機要和四�
 
 回應時間 100 ms 是模擬腳本讀序列埠的輪詢間隔，實際回應更快。
 
-## 亮亮端待做
+## 亮亮端
 
-以下要改 xiaozhi-5cm，尚未動工：
+實作在 xiaozhi-5cm 的 `rust/src/quad.rs`，說明在該 repo 的 `docs/08-quad-relay.md`：
 
-- `rust/src/tools.rs` 註冊 `quad_control`，在常駐網路執行緒用 TCP 送指令、讀一行回應，回填工具結果。
-- `device.env` 加四足機器人的位址與 `QUAD_CONTROL_TOKEN`。
-- 量測多一條 TCP 連線對對話中最低 heap 的影響。
+- `quad_control` 工具定義與轉換規則，與本 repo `tools/liangliang_sim.py` 相同。
+- 在對話迴圈裡直接處理：每次呼叫開一條 TCP 連線，auth 後送一行指令、讀一行回應。連線逾時 2.5 秒、讀寫逾時 2 秒。不排進亮亮的常駐網路執行緒，因為畫動畫時那條執行緒會忙 20 到 30 秒。
+- `quad.local` 由 lwIP 的 mDNS 查詢解析（ESP-IDF 預設開啟 `LWIP_DNS_SUPPORT_MDNS_QUERIES`），解析結果記下來重用。
+- 亮亮 `device.env` 的 `QUAD_HOST`（預設 `quad.local`）與 `QUAD_TOKEN`（等於本 repo 的 `QUAD_CONTROL_TOKEN`）。
+
+| 驗證 | 結果 |
+|---|---|
+| `quad.rs` 主機單元測試，假的四足機器人伺服器 | 3 項通過 |
+| 亮亮燒錄（只寫 app 分割區，保留 NVS） | 開機正常，等待熱點 |
+| 實機語音轉達 | 未測，需要兩台都連上熱點 |
+
+實測要記錄：主人說完到四足機器人開始動的時間，以及亮亮對話中最低 free heap 與加入前比較。
