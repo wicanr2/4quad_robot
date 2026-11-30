@@ -9,9 +9,11 @@ DEV=$(readlink -f "$PORT")
 test -c "$DEV" || { echo "找不到序列埠 $PORT" >&2; exit 1; }
 mkdir -p "$ROOT/backup"
 test -d "$ROOT/backup"
-exec timeout "${QUAD_TIMEOUT:-120}" docker run --rm -i --network none \
+T=${QUAD_TIMEOUT:-120}
+# 容器內也套 timeout：板子中途重開時 mpremote 會卡住，只砍外層 docker client 不會停掉容器
+exec timeout $((T + 15)) docker run --rm -i --network none \
   --user "$(id -u):$(id -g)" --group-add "$(stat -c %g "$DEV")" --device "$DEV:/dev/ttyQUAD" \
   -e HOME=/tmp --memory 256m --cpus 1 --pids-limit 32 \
   --log-opt max-size=10m --log-opt max-file=3 \
   -v "$ROOT":/work:ro -v "$ROOT/backup":/work/backup -w /work \
-  quad-mpytool:1.29.0 mpremote connect /dev/ttyQUAD "$@"
+  quad-mpytool:1.29.0 timeout "$T" mpremote connect /dev/ttyQUAD "$@"

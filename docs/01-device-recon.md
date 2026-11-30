@@ -61,6 +61,27 @@
 
 Brownout 是晶片偵測到電壓過低而自行重置。推測是開機時 8 顆舵機同時動作，USB 供電撐不住，原廠教學影片 4 的主題也是供電問題。擴充板上舵機電源（V 腳）從哪裡取電還沒量。舵機要在地上走之前，先接電池。
 
+## 改燒 MicroPython 做舵機測試
+
+出廠韌體沒有單顆舵機的介面，所以先改燒 MicroPython，用 mpremote 直接控制 PWM。
+
+1. 燒錄前逐區核對備份：板上 flash 各分割區的雜湊由晶片計算，除了 NVS 之外全部與備份相符。NVS 存開機時寫入的 Wi-Fi 狀態，本來就會變。以 921600 與 460800 鮑率重讀整片 flash 時，各有一次傳輸中斷，所以改用晶片端雜湊核對。
+2. `ESP32_GENERIC-20241129-v1.24.1.bin` 與 micropython.org 下載的同名檔 SHA-256 相同（`21d61b52...f048`）。
+3. `esptool erase-flash`，再 `write-flash -z 0x1000`。開機後 `MicroPython v1.24.1`，可用 heap 約 165 KB。
+
+Wi-Fi：`tools/scripts/push_wifi.py` 把 `device.env` 的帳密寫成板上的 `wifi.json`，`tools/mpy/wifi_connect.py` 以 STA 模式連上手機熱點，RSSI -16 dBm。
+
+### 逐顆擺動（`tools/mpy/servo_identify.py`）
+
+一次只驅動一顆，第 i 顆從 90 度往 +25 度擺 i+1 次。機身架高，四腳離地，只接 USB 供電。
+
+| 次 | 條件 | 結果 |
+|---|---|---|
+| 1 | 直接跳到目標角度，Wi-Fi 開著 | index 0 到 2 完成，index 3 擺動中重開機 |
+| 2 | 每 15 ms 轉 1 度，Wi-Fi 關閉，擺完保持 90 度 | index 0 擺動中重開機 |
+
+兩次的開機訊息都是 `rst:0xc (SW_CPU_RESET)`，序列埠沒有 brownout 或 panic 訊息。第 1 次之後 `machine.reset_cause()` 回 5（`SOFT_RESET`）。原因還沒確定。
+
 ## 感測器
 
 照片中開發板與擴充板上都沒有麥克風、IMU 或測距元件。
