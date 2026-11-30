@@ -144,6 +144,7 @@ def main():
     g.add_argument("--tcp")
     ap.add_argument("--token-env", default="device.env")
     ap.add_argument("--dry-run", action="store_true", help="四足機器人只計時不驅動舵機")
+    ap.add_argument("--speed", type=float, help="動作速度倍率 0.25 到 1（Rust 韌體）")
     a = ap.parse_args()
 
     link = UsbLink(a.usb) if a.usb else TcpLink(a.tcp, load_token(a.token_env))
@@ -164,7 +165,10 @@ def main():
             break
     else:
         raise SystemExit("四足機器人沒有回應")
-    m, _ = req({"cmd": "mode", "dry_run": a.dry_run})
+    mode = {"cmd": "mode", "dry_run": a.dry_run}
+    if a.speed is not None:
+        mode["speed"] = a.speed
+    m, _ = req(mode)
     st, _ = req({"cmd": "status"})
     print("就緒 %.1f 秒，%s" % (time.time() - t0, json.dumps(st, ensure_ascii=False)))
     last = {"uptime": st["uptime_ms"], "done": st["done"]}

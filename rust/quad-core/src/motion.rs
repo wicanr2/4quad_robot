@@ -19,6 +19,9 @@ pub const QUEUE_MAX: usize = 4;
 pub const BLEND_MS: u32 = 250;
 /// stop 後回到站姿的時間
 pub const STOP_MS: u32 = 500;
+/// 速度倍率範圍：1 為原廠速度，0.25 為四分之一速
+pub const SPEED_MIN: f32 = 0.25;
+pub const SPEED_MAX: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -156,11 +159,16 @@ pub enum EnqueueError {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Busy;
 
+/// 動作排程。內部用「動作時間」推進：真實經過的時間乘上速度倍率，
+/// 改速度不會讓正在做的動作跳格。
 pub struct Scheduler {
     queue: VecDeque<(Action, u8)>,
     running: Option<Running>,
     pose: Pose,
     done: u32,
+    speed: f32,
+    vclock: f64,
+    last_real: Option<u64>,
 }
 
 impl Default for Scheduler {
@@ -171,7 +179,33 @@ impl Default for Scheduler {
 
 impl Scheduler {
     pub fn new() -> Self {
-        Self { queue: VecDeque::new(), running: None, pose: HOME, done: 0 }
+        Self {
+            queue: VecDeque::new(),
+            running: None,
+            pose: HOME,
+            done: 0,
+            speed: SPEED_MAX,
+            vclock: 0.0,
+            last_real: None,
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    /// 設定速度倍率，超出範圍時限制在 [SPEED_MIN, SPEED_MAX]
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = if speed.is_finite() { speed.clamp(SPEED_MIN, SPEED_MAX) } else { SPEED_MAX };
+    }
+
+    /// 真實時間 now 推進到動作時間
+    fn advance(&mut self, now: u64) -> u64 {
+        if let Some(last) = self.last_real {
+            self.vclock += now.saturating_sub(last) as f64 * self.speed as f64;
+        }
+        self.last_real = Some(now);
+        self.vclock as u64
     }
 
     /// 最近一次 tick 算出的姿勢
@@ -210,6 +244,7 @@ impl Scheduler {
 
     /// 清空佇列；正在做的動作改成平滑回站姿。回傳被停下的動作與被清掉的佇列。
     pub fn stop(&mut self, now: u64) -> (Option<Action>, Vec<Action>) {
+        let now = self.advance(now);
         let dropped = self.queued();
         self.queue.clear();
         let pose = self.pose;
@@ -253,8 +288,9 @@ impl Scheduler {
         self.running = Some(Running { action, segs, idx: 0, seg_start: now });
     }
 
-    /// 推進到 now，回傳目標姿勢
+    /// 推進到真實時間 now（ms），回傳目標姿勢
     pub fn tick(&mut self, now: u64) -> Pose {
+        let now = self.advance(now);
         loop {
             if self.running.is_none() {
                 match self.queue.pop_front() {
@@ -278,6 +314,16 @@ impl Scheduler {
             }
         }
     }
+}
+
+/// 轉速限制：每個關節一格最多變化 max_step 度
+pub fn slew(prev: &Pose, target: &Pose, max_step: f32) -> Pose {
+    let mut out = *prev;
+    for i in 0..JOINTS {
+        let d = target[i] - prev[i];
+        out[i] = if d.abs() <= max_step { target[i] } else { prev[i] + max_step.copysign(d) };
+    }
+    out
 }
 
 #[cfg(test)]
@@ -401,6 +447,54 @@ mod tests {
         s.enqueue(Action::Home, 1).unwrap();
         s.tick(0);
         assert_eq!(s.set_joint(0, 100.0), Err(Busy));
+    }
+
+    #[test]
+    fn half_speed_doubles_duration() {
+        let mut s = Scheduler::new();
+        s.set_speed(0.5);
+        s.enqueue(Action::Forward, 1).unwrap();
+        s.tick(0);
+        let end = run_until_idle(&mut s, 0, 10);
+        assert_eq!(end, 2 * (BLEND_MS as u64 + 800));
+    }
+
+    #[test]
+    fn speed_change_mid_action_does_not_jump() {
+        let mut s = Scheduler::new();
+        s.enqueue(Action::Dance, 2).unwrap();
+        s.tick(0);
+        let a = s.tick(1000);
+        s.set_speed(0.25);
+        let b = s.tick(1000);
+        assert_eq!(a, b, "同一時刻改速度，姿勢不變");
+        s.tick(1020);
+        assert!(s.busy());
+    }
+
+    #[test]
+    fn speed_is_clamped() {
+        let mut s = Scheduler::new();
+        s.set_speed(0.01);
+        assert_eq!(s.speed(), SPEED_MIN);
+        s.set_speed(5.0);
+        assert_eq!(s.speed(), SPEED_MAX);
+        s.set_speed(f32::NAN);
+        assert_eq!(s.speed(), SPEED_MAX);
+    }
+
+    #[test]
+    fn slew_limits_each_joint() {
+        let prev = HOME;
+        let mut target = HOME;
+        target[0] = 130.0;
+        target[1] = 88.0;
+        target[2] = 40.0;
+        let out = slew(&prev, &target, 4.8);
+        assert_eq!(out[0], 94.8);
+        assert_eq!(out[1], 88.0);
+        assert_eq!(out[2], 85.2);
+        assert_eq!(out[3], 90.0);
     }
 
     #[test]

@@ -9,10 +9,10 @@ use std::{
 use anyhow::Result;
 use esp_idf_svc::sys;
 use quad_core::{
-    motion::{EnqueueError, Scheduler},
+    motion::{slew, EnqueueError, Scheduler},
     protocol::{error, parse_line, with_id, Command},
     servo::Calibration,
-    JOINTS,
+    Pose, HOME, JOINTS,
 };
 use serde_json::{json, Value};
 
@@ -20,8 +20,12 @@ use crate::servo::Servos;
 
 /// 控制迴圈週期，與舵機 PWM 週期相同
 pub const PERIOD: Duration = Duration::from_millis(20);
-/// USB 供電下避免 8 顆舵機同時起動：逐顆接上的間隔
-pub const ATTACH_GAP: Duration = Duration::from_millis(150);
+/// 避免 8 顆舵機同時起動：逐顆接上的間隔。剛接上的舵機會從垂下的角度全速轉到目標角度，
+/// 這一步無法限速（不知道實際位置），間隔要夠讓前一顆轉完
+pub const ATTACH_GAP: Duration = Duration::from_millis(300);
+/// 每顆舵機的轉速上限（度/秒）。原廠步態最快的關節約 190 度/秒（front_back），不受影響；
+/// 平滑接續、stop、單顆指令這類突然的跳動會被限制，降低電流尖峰
+pub const MAX_SLEW_DEG_PER_S: f32 = 240.0;
 
 pub struct State {
     pub sched: Scheduler,
@@ -73,6 +77,7 @@ impl State {
             "errors": self.errors,
             "uptime_ms": now_ms(),
             "dry_run": self.dry_run,
+            "speed": self.sched.speed(),
             "attached": self.attached,
             "reset_reason": self.reset_reason,
             "free_heap": unsafe { sys::esp_get_free_heap_size() },
@@ -116,14 +121,17 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run } => {
+        Command::Mode { dry_run, speed } => {
             if let Some(d) = dry_run {
-                if s.sched.busy() {
+                if s.sched.busy() && d != s.dry_run {
                     return error("busy");
                 }
                 s.dry_run = d;
             }
-            json!({ "ok": true, "dry_run": s.dry_run })
+            if let Some(v) = speed {
+                s.sched.set_speed(v);
+            }
+            json!({ "ok": true, "dry_run": s.dry_run, "speed": s.sched.speed() })
         }
     }
 }
@@ -142,21 +150,33 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
     thread::Builder::new().name("control".into()).stack_size(6 * 1024).spawn(move || {
         let mut next = Instant::now();
         let mut last_attach = Instant::now() - ATTACH_GAP;
+        // 實際送給舵機的姿勢：排程器的目標姿勢經過轉速限制
+        let mut out: Pose = HOME;
+        let max_step = MAX_SLEW_DEG_PER_S * PERIOD.as_secs_f32();
+        // 診斷：每 10 秒印一次迭代數、最長迭代、最長單次 PWM 寫入、實際睡眠總時間
+        let mut diag_t = Instant::now();
+        let (mut d_iter, mut d_max_iter, mut d_max_write, mut d_slept) = (0u32, 0u32, 0u32, 0u64);
         loop {
             let t0 = Instant::now();
+            d_iter += 1;
             let (pose, calib, dry, engaged) = {
                 let mut s = st.lock().unwrap();
                 let ready = s.dry_run || servos.attached() == JOINTS;
                 // 舵機還沒全部接上前不推進排程，動作等全部接上才開始
-                let pose = if ready || !s.engaged { s.sched.tick(now_ms()) } else { s.sched.pose() };
+                let target = if ready || !s.engaged { s.sched.tick(now_ms()) } else { s.sched.pose() };
                 s.attached = servos.attached();
-                (pose, s.calib, s.dry_run, s.engaged)
+                (target, s.calib, s.dry_run, s.engaged)
             };
+            // 舵機還沒出力時，輸出直接跟著目標，接上時從目標角度開始
+            out = if engaged && !dry { slew(&out, &pose, max_step) } else { pose };
+            let pose = out;
             if !dry && engaged {
                 let mut err = false;
                 for j in 0..JOINTS {
                     if servos.is_on(j) {
+                        let tw = Instant::now();
                         err |= servos.write(j, calib.pulse_us(j, pose[j])).is_err();
+                        d_max_write = d_max_write.max(tw.elapsed().as_micros() as u32);
                     }
                 }
                 if servos.attached() < JOINTS && last_attach.elapsed() >= ATTACH_GAP {
@@ -174,12 +194,23 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
                 let mut s = st.lock().unwrap();
                 s.max_loop_us = s.max_loop_us.max(used);
             }
+            d_max_iter = d_max_iter.max(used);
             next += PERIOD;
             let now = Instant::now();
             if next > now {
+                let ts = Instant::now();
                 thread::sleep(next - now);
+                d_slept += ts.elapsed().as_micros() as u64;
             } else {
                 next = now;
+            }
+            if diag_t.elapsed() >= Duration::from_secs(10) {
+                log::info!(
+                    "diag iters={} max_iter_us={} max_write_us={} slept_ms={} attached={}",
+                    d_iter, d_max_iter, d_max_write, d_slept / 1000, servos.attached()
+                );
+                diag_t = Instant::now();
+                (d_iter, d_max_iter, d_max_write, d_slept) = (0, 0, 0, 0);
             }
         }
     })?;

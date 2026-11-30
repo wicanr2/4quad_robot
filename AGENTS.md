@@ -23,6 +23,7 @@ ESP32 加 8 顆 SG90 舵機的四足機器人，用 Rust 重寫韌體，做出�
 - 原廠接線圖與原廠程式名的左右相反。每個 index 實際對應哪一隻腳，要等 R1 逐顆擺動確認。在那之前，程式內一律用 index，不從 FR、FL 這類名稱推左右。
 - GPIO12 是 strapping pin，開機時被拉高會把 flash 電壓設成 1.8 V。目前實測 flash 電壓為 3.3 V。
 - 只接 USB 供電時，舵機一起動就可能 brownout 重開機（docs/01）。沒有足夠電源前，測指令路徑用乾跑模式（`{"cmd":"mode","dry_run":true}`）。
+- ESP32 的 LEDC 每個通道在上一次 duty 更新生效前（50 Hz 下最多約 40 ms）重寫，會在 critical section 裡空轉。同一通道的寫入間隔不能短於 `servo.rs` 的 `MIN_WRITE_GAP`，否則 CPU 0 觸發 task watchdog（docs/02）。
 - 板上程式重開時 mpremote 會卡住，`tools/mpy.sh` 在容器內也套 `timeout`。手打 `docker run` 存取序列埠時照做，否則容器會一直佔著序列埠。
 
 ## 原廠素材

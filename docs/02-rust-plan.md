@@ -70,13 +70,33 @@ R2 起舵機要長時間出力，先解決供電（見 docs/01「供電」），
 已完成：
 
 - `servo.rs`：LEDC timer0 50 Hz、14 位元（`max_duty` 16384），8 個低速通道。
-- `control.rs`：20 ms 控制迴圈，執行 quad-core 的動作排程；收到第一個動作或單顆舵機指令後，舵機每 150 ms 接上一顆，全部接上才開始動作。實測一格最長 1.5 ms。
+- `control.rs`：20 ms 控制迴圈，執行 quad-core 的動作排程；收到第一個動作或單顆舵機指令後，舵機每 300 ms 接上一顆，全部接上才開始動作。實測一格最長 1.5 ms。
 - `console.rs`：USB 指令介面。`uart_driver_install` 加 `uart_vfs_dev_use_driver(0)` 讓 stdin 阻塞讀行。
 - `net.rs`：Wi-Fi 掃描到目標才連，掃不到每 5 秒重掃；連上後開 TCP 9001。
 - app 1,135,792 bytes（36%），free heap 約 196 KB。
 - `tools/liangliang-sim.sh usb --dry-run` 對 Rust 韌體 10/10 通過（docs/03）。
 
-未完成，卡在供電：實際驅動時接到第 7 顆就 brownout（docs/01）。index 與腳位的對應、trim 存 NVS 都要等供電解決。
+未完成，卡在供電：只接 USB 時接到第 7 顆就 brownout；擴充板加接電源後，靜止保持與單顆轉動穩定，多顆同時轉動仍會 brownout（docs/01）。index 與腳位的對應要有人在旁邊看，trim 存 NVS 也還沒做。
+
+#### LEDC 寫入造成 task watchdog（0.2.0，已修正）
+
+8 顆舵機全部接上後，USB 指令介面不再回應，每 5 秒觸發一次 task watchdog（`IDLE0 (CPU 0)` 沒餵狗）。backtrace 用 `xtensa-esp32-elf-addr2line` 解出停在 `ledc_set_duty_and_update`（`esp_driver_ledc/src/ledc.c:1608`）。控制迴圈加量測後：
+
+| 量測（每 2 秒） | 修正前 | 修正後 |
+|---|---|---|
+| 迭代次數 | 50（每次約 40 ms） | 101（每次 20 ms） |
+| 單次寫 PWM 最長 | 20 到 91 ms | 0.44 ms |
+| 實際睡眠 | 0 ms | 約 2000 ms |
+
+原因：ESP32 的 LEDC 在寫新 duty 前，會在 critical section 裡空轉等上一次更新完成（ESP-IDF v5.5.5 `hal/esp32/include/hal/ledc_ll.h:486-487`，`while (conf1.duty_start)`，註解寫明只有 ESP32 需要）。更新在 PWM 週期邊界生效，50 Hz 下最多約 40 ms。控制迴圈每 20 ms 重寫 8 個通道，每次都卡在空轉，迴圈睡不到，CPU 0 上的 IDLE 與 USB 指令介面都跑不到。
+
+修正（`servo.rs`）：duty 沒變就不寫；同一通道兩次寫入至少間隔 40 ms，舵機更新率 25 Hz（原廠 MicroPython 約 33 Hz）。排程器仍每 20 ms 推進，stop 反應時間不變。
+
+#### 減少電流尖峰（0.3.0）
+
+- 速度倍率：`{"cmd":"mode","speed":0.25..1}`，排程器以「真實時間 × 倍率」推進，改速度時姿勢不跳。設定不存 NVS，重開機回到 1.0。
+- 轉速上限：每顆每秒 240 度（`MAX_SLEW_DEG_PER_S`）。原廠步態最快的關節約 190 度/秒（front_back：30 度振幅、1 秒週期），不受影響。
+- 逐顆接上的間隔由 150 ms 改為 300 ms。剛接上的舵機從垂下的角度全速轉到目標，這一步無法限速。
 
 注意：`espflash save-image` 合併映像時用它內建的 2nd stage bootloader（開機 log 顯示 ESP-IDF v6.1），app 是 v5.5.5。目前開機正常，之後改用 ESP-IDF 自己編出的 bootloader。
 

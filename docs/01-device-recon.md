@@ -96,7 +96,21 @@ Wi-Fi：`tools/scripts/push_wifi.py` 把 `device.env` 的帳密寫成板上的 `
 
 Rust 韌體（R1）確認了這個推斷：舵機以 150 ms 間隔逐顆接上、停在 90 度，機身架高，Wi-Fi 在背景每 5 秒掃描一次。接到第 7 顆（index 6）時序列埠印出 `E BOD: Brownout detector was triggered`，重開後 `esp_reset_reason()` 為 `ESP_RST_BROWNOUT`。
 
-結論：只接 USB 時，舵機一出力就 brownout。對照組第 1 次的重開，發生在舵機測試重開之後不久，當時舵機訊號腳浮接，舵機可能在抖動。`tools/mpy/boot.py` 開機就把 8 個訊號腳拉低。
+結論：只接 USB 時，舵機一出力就 brownout。
+
+### 擴充板 USB-C 加接電源後（2026-11-30）
+
+使用者在擴充板的 USB-C 另接一路電源，開發板的 USB-C 仍接主機。電源規格尚未確認。Rust 韌體 0.3.0 實測：
+
+| 情況 | 結果 |
+|---|---|
+| 8 顆以 300 ms 間隔逐顆接上，停在 90 度 | 多次成功，也有一次在接上階段 brownout |
+| 8 顆保持出力，一次轉 1 顆 ±20 度，連續 9 次 | 穩定 |
+| 速度 0.5，forward 2 步 | 完成 |
+| 速度 0.5，hello | 8 顆接上後、動作開始時 brownout |
+| 速度 1.0，forward、turn_right、backward、dance | 動作開始後 0.2 到 4 秒內 brownout |
+
+靜止保持與單顆轉動撐得住，多顆同時轉動撐不住。對照組第 1 次的重開，發生在舵機測試重開之後不久，當時舵機訊號腳浮接，舵機可能在抖動。`tools/mpy/boot.py` 開機就把 8 個訊號腳拉低。
 
 ### 原廠影片 4 的供電數字
 

@@ -5,7 +5,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::motion::{Action, MAX_STEPS};
+use crate::motion::{Action, MAX_STEPS, SPEED_MAX, SPEED_MIN};
 use crate::JOINTS;
 
 /// 沒給 steps 時的預設值
@@ -21,7 +21,7 @@ pub enum Command {
     Action { action: Action, steps: u8 },
     Stop,
     Servo { index: usize, deg: i32 },
-    Mode { dry_run: Option<bool> },
+    Mode { dry_run: Option<bool>, speed: Option<f32> },
 }
 
 #[derive(Deserialize)]
@@ -34,6 +34,7 @@ struct Raw {
     deg: Option<Value>,
     token: Option<Value>,
     dry_run: Option<Value>,
+    speed: Option<Value>,
 }
 
 /// 一行解析的結果：請求的 id（回應要原樣帶回）與指令或錯誤回應
@@ -111,7 +112,16 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
             }
             _ => Err(error("need index 0..7 and integer deg")),
         },
-        "mode" => Ok(Command::Mode { dry_run: r.dry_run.as_ref().and_then(Value::as_bool) }),
+        "mode" => {
+            let speed = match &r.speed {
+                None => None,
+                Some(v) => match v.as_f64() {
+                    Some(x) if (SPEED_MIN as f64..=SPEED_MAX as f64).contains(&x) => Some(x as f32),
+                    _ => return Err(error("speed must be 0.25..1")),
+                },
+            };
+            Ok(Command::Mode { dry_run: r.dry_run.as_ref().and_then(Value::as_bool), speed })
+        }
         _ => Err(error("unknown cmd")),
     }
 }
@@ -138,7 +148,8 @@ mod tests {
             Ok(Command::Action { action: Action::Hello, steps: DEFAULT_STEPS })
         );
         assert_eq!(cmd(r#"{"cmd":"servo","index":7,"deg":200}"#), Ok(Command::Servo { index: 7, deg: 180 }));
-        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true) }));
+        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5) }));
         assert_eq!(cmd(r#"{"cmd":"auth","token":"abc"}"#), Ok(Command::Auth { token: "abc".into() }));
     }
 
@@ -156,6 +167,10 @@ mod tests {
         assert_eq!(cmd(r#"{"cmd":"servo","index":8,"deg":90}"#).unwrap_err()["error"], "need index 0..7 and integer deg");
         assert_eq!(cmd(r#"{"cmd":"servo","index":1,"deg":9.5}"#).unwrap_err()["error"], "need index 0..7 and integer deg");
         assert_eq!(cmd(r#"{"cmd":"jump"}"#).unwrap_err()["error"], "unknown cmd");
+        for bad in ["0.1", "1.5", "\"fast\"", "true"] {
+            let line = format!(r#"{{"cmd":"mode","speed":{bad}}}"#);
+            assert_eq!(cmd(&line).unwrap_err()["error"], "speed must be 0.25..1", "{bad}");
+        }
         assert_eq!(cmd(&"x".repeat(MAX_LINE + 1)).unwrap_err()["error"], "line too long");
     }
 

@@ -20,7 +20,7 @@
 | `{"cmd":"action","name":"forward","steps":2}` | 排進佇列後立刻回 `{"ok":true,"queued":...,"position":n}`，不等動作做完。`steps` 1 到 6，預設 2；佇列最多 4 個 |
 | `{"cmd":"stop"}` | 清空佇列，正在做的動作在下一個步態週期前停下並回站姿。回 `stopping`（被停下的動作）與 `dropped`（被清掉的佇列） |
 | `{"cmd":"servo","index":0,"deg":90}` | 校正用，單顆舵機轉到絕對角度。忙碌時拒絕 |
-| `{"cmd":"mode","dry_run":true}` | 乾跑模式：照常排隊與計時，不驅動舵機 |
+| `{"cmd":"mode","dry_run":true,"speed":0.5}` | `dry_run`：乾跑模式，照常排隊與計時，不驅動舵機。`speed`：動作速度倍率 0.25 到 1，只有 Rust 版支援，重開機回到 1 |
 
 動作名稱只收白名單：`forward`、`backward`、`turn_left`、`turn_right`、`dance`、`front_back`、`moonwalk`、`up_down`、`push_up`、`wave_hand`、`hide`、`hello`、`scared`、`home`。其他名稱回 `unknown action` 並附上可用清單。原廠的 `omni_walk` 有單位混用的疑似錯誤（docs/01），沒有收錄。暫時版的動作沿用原廠 `quad.py`，`hello`、`scared`、`home` 不能中途停；Rust 版任何動作都能在下一格（20 ms）停下。
 
@@ -65,6 +65,7 @@ tools/liangliang-sim.sh tcp <IP:9001> [--dry-run]  經 Wi-Fi，主機要和四�
 | MicroPython 暫時版 | 實際驅動舵機 | USB | 6 個動作都在開始後 0.4 到 1.3 秒內重開機，沒有一個做完 |
 | Rust R1 | 乾跑 | USB | 10/10 通過，沒有重開機 |
 | Rust R1 | 實際驅動舵機 | USB | 舵機逐顆接上到第 7 顆時 brownout，動作還沒開始 |
+| Rust 0.3.0，擴充板加接電源 | 實際驅動舵機，`--speed 0.5` | USB | 5/10。不動舵機的 5 項通過；hello 在半速 brownout，之後速度回到 1.0，其餘動作都 brownout |
 | 任一 | 任一 | TCP | 未測。測試時手機熱點掃不到，主機也不在同一個網段 |
 
 實際驅動失敗的原因是供電，見 docs/01「供電」。
