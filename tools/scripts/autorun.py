@@ -12,6 +12,7 @@ autorun：開機 3 秒後逐顆接上舵機，重複往前 N 個週期、往後 
   --speed S        動作速度倍率 0.25 到 1（預設 1）
   --slew D         每顆舵機轉速上限 30 到 600 度/秒（預設 240）
   --max-moving K   同時轉動的舵機上限 1 到 8（預設 8）
+  --stagger        8 顆的 PWM 脈衝錯開開始時間（相鄰 2.4 ms），分散舵機同時起動的電流
   --disabled LIST  停用的舵機 index，逗號分隔，例如 6,7；寫 none 表示全部啟用；不給就沿用 NVS 裡的設定
   --keep           設定好就離開，autorun 留著繼續跑（不接電腦也會跑）
   --off            關掉 autorun 後離開
@@ -37,6 +38,7 @@ p.add_argument("--pwm-ms", type=int)
 p.add_argument("--speed", type=float)
 p.add_argument("--slew", type=float)
 p.add_argument("--max-moving", type=int)
+p.add_argument("--stagger", action="store_true")
 p.add_argument("--disabled")
 p.add_argument("--keep", action="store_true")
 p.add_argument("--off", action="store_true")
@@ -132,14 +134,14 @@ try:
         sys.exit(0 if st else 1)
 
     mode = {"cmd": "mode", "dry_run": False, "autorun": True, "autorun_gait": a.gait, "autorun_steps": a.steps,
-            "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew, "max_moving": a.max_moving}
+            "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew, "max_moving": a.max_moving, "stagger": a.stagger}
     if a.disabled is not None:
         mode["disabled"] = [] if a.disabled == "none" else [int(x) for x in a.disabled.split(",") if x.strip()]
     r = req(mode)
     if not r or not r.get("ok"):
         sys.exit("設定被拒絕：%s" % r)
-    print("autorun 開啟：步態 %s，每輪往前、往後各 %d 個週期，PWM %d ms，速度 %.2f，轉速上限 %.0f 度/秒，同時最多 %d 顆，停用 %s"
-          % (a.gait, a.steps, a.pwm_ms, a.speed, a.slew, a.max_moving, r.get("disabled")), flush=True)
+    print("autorun 開啟：步態 %s，每輪往前、往後各 %d 個週期，PWM %d ms，速度 %.2f，轉速上限 %.0f 度/秒，同時最多 %d 顆，錯開相位 %s，停用 %s"
+          % (a.gait, a.steps, a.pwm_ms, a.speed, a.slew, a.max_moving, "開" if a.stagger else "關", r.get("disabled")), flush=True)
     if a.slew < 120 or a.max_moving < 8:
         print("提醒：轉速上限低於 120 或同時轉動少於 8 顆時，步態跟不上設計的角度，會明顯變慢、變形", flush=True)
     # 等設定寫進 NVS（韌體在寫入前不會開始，避免第一輪中途重開就沒存到）
@@ -185,7 +187,7 @@ if base is None:
 # 關掉時沒有再重開，就用最後讀到的 done；重開過則上一段已計入
 total = done_total + (end["done"] if end["uptime_ms"] >= last_up else last_done)
 boots0, bo0 = base["boot_count"], base["brownout_count"]
-summary = {"minutes": round(minutes, 2), "gait": a.gait, "disabled": end.get("disabled"), "steps": a.steps, "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew,
+summary = {"minutes": round(minutes, 2), "gait": a.gait, "stagger": a.stagger, "disabled": end.get("disabled"), "steps": a.steps, "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew,
            "max_moving": a.max_moving, "actions_done": total, "boots": end["boot_count"] - boots0,
            "brownouts": end["brownout_count"] - bo0}
 summary["brownouts_per_min"] = round(summary["brownouts"] / minutes, 2) if minutes > 0 else None

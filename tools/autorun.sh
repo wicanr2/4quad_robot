@@ -36,6 +36,8 @@ autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一�
   --slew D         每顆舵機的轉速上限，30 到 600 度/秒。預設 240。
                    低於 120 時步態跟不上設計的角度，會明顯變慢、變形
   --max-moving K   同一時間最多幾顆舵機在轉，1 到 8。預設 8。少於 8 也會讓步態變慢
+  --stagger        8 顆的 PWM 脈衝錯開開始時間（相鄰 2.4 ms），分散舵機同時起動的電流。
+                   不給就關閉。電源接近極限時可以試試
   --disabled LIST  停用的舵機 index，逗號分隔，例如 6,7（停用的腳不出力）。
                    none 表示全部啟用；不給就沿用板子上原本的設定
                    index：0 左前水平、1 右前水平、2 左前抬腿、3 右前抬腿、
@@ -62,6 +64,8 @@ autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一�
       設成每輪 5 個週期後腳本就結束，autorun 留著跑；之後拔掉 USB 也會跑
   tools/autorun.sh --minutes 2 --disabled 6,7
       停用後腳兩顆抬腿舵機跑 2 分鐘（電源不夠時用來比較）
+  tools/autorun.sh --fast --stagger --minutes 2
+      快速步態加錯開相位跑 2 分鐘，看 SUMMARY 的 brownouts 有沒有比不加時少
   tools/autorun.sh --off
       關掉 autorun；之後開機機器人不會自己動
 
