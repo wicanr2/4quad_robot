@@ -114,18 +114,20 @@ def invalid(reason):
 
 
 def engage(extra=None):
-    req(dict(SETUP, **(extra or {})))
+    cfg = dict(SETUP, **(extra or {}))
+    need = 8 - len(cfg["disabled"])
+    req(cfg)
     st = status()
-    if st["attached"] < 7:
+    if st["attached"] < need:
         req({"cmd": "servo", "index": 0, "deg": 90})
         end = time.time() + 6
-        while time.time() < end and status()["attached"] < 7:
+        while time.time() < end and status()["attached"] < need:
             time.sleep(0.2)
     req({"cmd": "stance", "z": -55, "fwd": 0})
     time.sleep(1.0)
     # 前提閘門：舵機真的接上、不是乾跑，否則之後的「沒有 brownout」不能當成結果
     st = status()
-    if st is None or st["dry_run"] or st["attached"] < 7 or st["disabled"] != [4]:
+    if st is None or st["dry_run"] or st["attached"] < need or st["disabled"] != cfg["disabled"]:
         invalid("前提不成立：%s" % (st and {k: st[k] for k in ("dry_run", "attached", "disabled")}))
 
 

@@ -35,14 +35,14 @@ pub struct Geometry {
     pub sign: [(f32, f32); LEGS],
 }
 
-/// 2026-11-30 使用者量測與觀察（README「腳部尺寸」、docs/04）。
-/// 左後水平（index 4）當時停用未測，依「後腳角度變大往後」的規律假設為 −1
+/// 2026-11-30 使用者量測與觀察（README「腳部尺寸」、docs/04）；左後水平（index 4）2026-12-01 觀察。
+/// 只有右後水平（index 5）是 −1，其他水平舵機都是 +1
 pub const MEASURED: Geometry = Geometry {
     l1: 40.0,
     l2: 55.0,
     w: 80.0,
     d: 70.0,
-    sign: [(1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (-1.0, -1.0)],
+    sign: [(1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)],
 };
 
 /// 腳尖在機身座標的位置（mm）
@@ -163,6 +163,10 @@ mod tests {
         let base = G.forward(3, 90.0, 90.0).x;
         assert!(G.forward(3, 110.0, 90.0).x < base);
         assert!(G.forward(3, 90.0, 120.0).x < base);
+        // 左後：水平角度變大往前、抬腿角度變大往後
+        let base = G.forward(2, 90.0, 90.0).x;
+        assert!(G.forward(2, 110.0, 90.0).x > base);
+        assert!(G.forward(2, 90.0, 120.0).x < base);
     }
 
     #[test]
