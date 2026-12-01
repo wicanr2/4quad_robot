@@ -12,7 +12,7 @@ use crate::gait::{self, Keyframe, Oscillation};
 use crate::{Pose, HOME, JOINTS};
 
 /// 一個動作最多幾個步態週期
-pub const MAX_STEPS: u8 = 6;
+pub const MAX_STEPS: u8 = 10;
 /// 佇列最多幾個動作
 pub const QUEUE_MAX: usize = 4;
 /// 動作開始前從目前姿勢接到起始姿勢的時間

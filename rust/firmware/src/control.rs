@@ -26,8 +26,9 @@ use crate::servo::Servos;
 /// 控制迴圈週期，與舵機 PWM 週期相同
 pub const PERIOD: Duration = Duration::from_millis(20);
 /// 避免 8 顆舵機同時起動：逐顆接上的間隔。剛接上的舵機會從垂下的角度全速轉到目標角度，
-/// 這一步無法限速（不知道實際位置），間隔要夠讓前一顆轉完
-pub const ATTACH_GAP: Duration = Duration::from_millis(300);
+/// 這一步無法限速（不知道實際位置），間隔要夠讓前一顆轉完。
+/// 0.11.0 從 300 ms 改 800 ms：電源較弱時 brownout 多發生在逐顆接上的階段（docs/05 V19）
+pub const ATTACH_GAP: Duration = Duration::from_millis(800);
 /// 每顆舵機的轉速上限預設值（度/秒）。原廠步態最快的關節約 190 度/秒（front_back），不受影響；
 /// 平滑接續、stop、單顆指令這類突然的跳動會被限制，降低電流尖峰。可用 mode 的 slew 調整
 pub const DEFAULT_SLEW_DEG_PER_S: f32 = 240.0;
@@ -41,8 +42,6 @@ const NVS_BOOTS: &str = "boots";
 const NVS_BROWNOUTS: &str = "brownouts";
 /// autorun：開機後等這麼久才開始，讓電源穩定、也留時間送 `mode` 關掉它
 const AUTORUN_DELAY_MS: u64 = 3000;
-/// autorun 一輪：walk 與 walk_back 各幾個週期
-const AUTORUN_STEPS: u8 = 3;
 
 pub struct State {
     pub sched: Scheduler,
@@ -77,6 +76,10 @@ pub struct State {
     pub autorun_paused: bool,
     /// 這次開機排了幾輪 autorun
     pub autorun_rounds: u32,
+    /// autorun 每一輪 walk 與 walk_back 各幾個週期（存 NVS）
+    pub autorun_steps: u8,
+    /// PWM 週期（ms，存 NVS）
+    pub pwm_ms: u8,
     /// NVS 累計的開機與 brownout 重開次數（含這次）
     pub boot_count: u32,
     pub brownout_count: u32,
@@ -130,6 +133,8 @@ pub fn new_state(reset_reason: &'static str, store: Option<EspNvs<NvsDefault>>) 
         autorun: false,
         autorun_paused: false,
         autorun_rounds: 0,
+        autorun_steps: settings::AUTORUN_STEPS_DEFAULT,
+        pwm_ms: quad_core::servo::PWM_MS_DEFAULT,
         boot_count: boots,
         brownout_count: brownouts,
     };
@@ -155,6 +160,8 @@ impl State {
         self.max_moving = s.max_moving;
         self.disabled = s.disabled;
         self.autorun = s.autorun;
+        self.autorun_steps = s.autorun_steps;
+        self.pwm_ms = s.pwm_ms;
     }
 
     fn current(&self) -> Settings {
@@ -166,6 +173,8 @@ impl State {
             budget_dps: self.budget_dps,
             speed: self.sched.speed(),
             autorun: self.autorun,
+            autorun_steps: self.autorun_steps,
+            pwm_ms: self.pwm_ms,
         }
     }
 
@@ -178,7 +187,8 @@ impl State {
         if self.sched.busy() || !self.sched.queued().is_empty() {
             return;
         }
-        if self.sched.enqueue(Action::Walk, AUTORUN_STEPS).is_ok() && self.sched.enqueue(Action::WalkBack, AUTORUN_STEPS).is_ok() {
+        let n = self.autorun_steps;
+        if self.sched.enqueue(Action::Walk, n).is_ok() && self.sched.enqueue(Action::WalkBack, n).is_ok() {
             self.engaged = true;
             self.autorun_rounds += 1;
         }
@@ -243,6 +253,8 @@ impl State {
             "autorun": self.autorun,
             "autorun_paused": self.autorun_paused,
             "autorun_rounds": self.autorun_rounds,
+            "autorun_steps": self.autorun_steps,
+            "pwm_ms": self.pwm_ms,
             "boot_count": self.boot_count,
             "brownout_count": self.brownout_count,
         });
@@ -301,7 +313,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset, autorun, clear_counts } => {
+        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset, autorun, clear_counts, autorun_steps, pwm_ms } => {
             if clear_counts {
                 // 寫 flash 會讓控制迴圈停頓，動作中不清
                 if s.sched.busy() {
@@ -321,6 +333,12 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             if let Some(a) = autorun {
                 s.autorun = a;
                 s.autorun_paused = false;
+            }
+            if let Some(n) = autorun_steps {
+                s.autorun_steps = n;
+            }
+            if let Some(ms) = pwm_ms {
+                s.pwm_ms = ms;
             }
             if let Some(d) = dry_run {
                 if s.sched.busy() && d != s.dry_run {
@@ -356,6 +374,8 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
                 "max_moving": s.max_moving,
                 "disabled": (0..JOINTS).filter(|&j| s.disabled[j]).collect::<Vec<_>>(),
                 "autorun": s.autorun,
+                "autorun_steps": s.autorun_steps,
+                "pwm_ms": s.pwm_ms,
                 "persist": s.mark_persist(),
             })
         }
@@ -384,7 +404,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
         loop {
             let t0 = Instant::now();
             d_iter += 1;
-            let (pose, calib, dry, engaged, max_step, max_total, stagger, max_moving, disabled) = {
+            let (pose, calib, dry, engaged, max_step, max_total, stagger, max_moving, disabled, pwm_ms) = {
                 let mut s = st.lock().unwrap();
                 let disabled = s.disabled;
                 let ready = s.dry_run || (0..JOINTS).all(|j| disabled[j] || servos.is_on(j));
@@ -404,8 +424,12 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
                     s.stagger,
                     s.max_moving as usize,
                     disabled,
+                    s.pwm_ms,
                 )
             };
+            if pwm_ms != servos.period_ms() && servos.set_period_ms(pwm_ms).is_err() {
+                st.lock().unwrap().errors += 1;
+            }
             servos.set_stagger(stagger);
             // 舵機還沒出力時，輸出直接跟著目標，接上時從目標角度開始
             out = if engaged && !dry {

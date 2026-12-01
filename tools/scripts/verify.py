@@ -213,7 +213,7 @@ if ITEM == "protocol":
     r = req({"cmd": "action", "name": "fly"})
     check("unknown action", r, r and r.get("error") == "unknown action" and "walk" in r.get("actions", []))
     r = req({"cmd": "action", "name": "forward", "steps": 99})
-    check("steps 範圍", r, r and r.get("error") == "steps must be 1..6")
+    check("steps 範圍", r, r and r.get("error") == "steps must be 1..10")
     r = req({"cmd": "servo", "index": 8, "deg": 90})
     check("servo index", r, r and r.get("error") == "need index 0..7 and integer deg")
     r = req({"cmd": "stance", "z": -70})

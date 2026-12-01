@@ -25,6 +25,7 @@ ESP32 加 8 顆 SG90 舵機的四足機器人，用 Rust 重寫韌體，做出�
 - 左後水平舵機（index 4）2026-11-30 在小米充電器下曾被懷疑耗電異常而停用；換成 5V 3A 電源後重新啟用，8 顆全開 5 分鐘 0 次 brownout，轉動正常（docs/05 V8、V9）。NVS 目前存的設定是 8 顆全開。
 - SG90 沒有位置回授，韌體讀不到實際角度。轉動方向、有沒有轉到位只能靠人看。
 - `rust/flash.sh` 燒的是 4 MB 合併映像，NVS 區段（0x9000 到 0xF000）是 0xFF，每次燒錄都會清掉 NVS：mode 設定、autorun、開機與 brownout 計數都回到預設。
+- 開機自動來回用 `tools/autorun.sh` 控制（`--minutes`、`--steps`、`--pwm-ms`、`--speed`、`--keep`、`--off`、`--status`），說明在 `tools/scripts/autorun.py` 開頭。
 - 燒錄途中拔線會讓 app 不完整，開機程式載入時不斷 `rst:0x3` 重開，重新燒錄即可（2026-12-01）。
 - GPIO12 是 strapping pin，開機時被拉高會把 flash 電壓設成 1.8 V。目前實測 flash 電壓為 3.3 V。
 - 只接 USB 供電時，舵機一起動就可能 brownout 重開機（docs/01）。沒有足夠電源前，測指令路徑用乾跑模式（`{"cmd":"mode","dry_run":true}`）。

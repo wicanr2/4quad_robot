@@ -23,6 +23,7 @@
 | `{"cmd":"stance","z":-55,"fwd":0}` | 逆運動學站姿（Rust 版 0.7.0 起），見 docs/04 |
 | `{"cmd":"mode","dry_run":true,"speed":0.5,"slew":240,"budget":4000}` | 欄位都可省略。`dry_run`：乾跑模式，照常排隊與計時，不驅動舵機。`speed`：動作速度倍率 0.25 到 1。`slew`：每顆舵機轉速上限，30 到 600 度/秒。`budget`：8 顆轉速總和上限，60 到 4000 度/秒。另有 `stagger`、`max_moving`、`disabled`（見 docs/02「尖峰電流對策」）與 `reset`（回到預設值）。除了 `dry_run` 以外都只有 Rust 版支援 |
 | `{"cmd":"mode","autorun":true}` | 開機自動來回（Rust 版 0.10.0 起）：開機 3 秒後逐顆接上舵機，重複 `walk` 3 個週期、`walk_back` 3 個週期。設定存 NVS，brownout 重開後自動接著跑。`stop` 暫停到下次開機（回應帶 `autorun_paused`）；`autorun: false` 才永久關閉。設定還沒寫進 NVS 前不會開始 |
+| `{"cmd":"mode","autorun_steps":3,"pwm_ms":20}` | Rust 版 0.11.0 起。`autorun_steps`：autorun 每一輪往前、往後各幾個週期，1 到 10。`pwm_ms`：PWM 週期 10 到 30 ms，預設 20（SG90 標稱值，其他值是實驗用）。都存 NVS。`action` 的 `steps` 上限也從 6 放寬到 10（MicroPython 暫時版仍是 6，亮亮的工具仍限 6） |
 | `{"cmd":"mode","clear_counts":true}` | 把 NVS 裡的開機次數與 brownout 次數清零。動作中回 `busy` |
 | status 的計數欄位（0.10.0 起） | `boot_count`、`brownout_count`：NVS 累計的開機與 brownout 重開次數，開機時更新，不接電腦跑也能事後讀；`autorun`、`autorun_paused`、`autorun_rounds`（這次開機排了幾輪） |
 | mode 的保存（Rust 版 0.9.1 起） | `dry_run` 以外的設定存進 NVS，重開機後保留。回應的 `persist` 為 `pending`（排程器閒置時寫入）、`unchanged` 或 `unavailable`；`status` 的 `persist_pending` 變回 false 表示已寫入 |

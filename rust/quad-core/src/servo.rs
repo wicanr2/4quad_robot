@@ -6,8 +6,11 @@ use crate::JOINTS;
 pub const PULSE_MIN_US: f32 = 500.0;
 /// 180 度對應的脈寬（µs）
 pub const PULSE_MAX_US: f32 = 2500.0;
-/// 50 Hz 的 PWM 週期（µs）
+/// 50 Hz 的 PWM 週期（µs），SG90 的標稱值
 pub const PERIOD_US: u32 = 20_000;
+/// mode 可設的 PWM 週期（ms）。20 以外是實驗用，沒有 SG90 在其他週期下的規格
+pub const PWM_MS_RANGE: (u8, u8) = (10, 30);
+pub const PWM_MS_DEFAULT: u8 = 20;
 
 /// 每顆舵機的校正值。trim 加在指令角度上，結果再限制在 [min, max]。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,9 +45,15 @@ pub fn deg_to_pulse_us(deg: f32) -> u32 {
     (PULSE_MIN_US + d / 180.0 * (PULSE_MAX_US - PULSE_MIN_US)).round() as u32
 }
 
-/// 脈寬換成 PWM duty（max_duty 為 duty 滿刻度）
+/// 脈寬換成 PWM duty（max_duty 為 duty 滿刻度），週期 20 ms
 pub fn pulse_to_duty(pulse_us: u32, max_duty: u32) -> u32 {
-    ((pulse_us as u64 * max_duty as u64 + PERIOD_US as u64 / 2) / PERIOD_US as u64) as u32
+    pulse_to_duty_at(pulse_us, max_duty, PERIOD_US)
+}
+
+/// 脈寬換成 PWM duty，指定週期（µs）
+pub fn pulse_to_duty_at(pulse_us: u32, max_duty: u32, period_us: u32) -> u32 {
+    let p = period_us.max(1) as u64;
+    ((pulse_us as u64 * max_duty as u64 + p / 2) / p).min(max_duty as u64) as u32
 }
 
 #[cfg(test)]
@@ -85,5 +94,9 @@ mod tests {
         assert_eq!(pulse_to_duty(1500, 16383), 1229);
         assert_eq!(pulse_to_duty(0, 16383), 0);
         assert_eq!(pulse_to_duty(20_000, 16383), 16383);
+        // 10 ms 週期時同一個脈寬的 duty 加倍；超過週期的脈寬限制在滿刻度
+        assert_eq!(pulse_to_duty_at(1500, 16383, 10_000), 2457);
+        assert_eq!(pulse_to_duty_at(1500, 16383, 30_000), 819);
+        assert_eq!(pulse_to_duty_at(40_000, 16383, 10_000), 16383);
     }
 }
