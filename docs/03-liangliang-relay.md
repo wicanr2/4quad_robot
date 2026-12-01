@@ -26,6 +26,7 @@
 | `{"cmd":"mode","autorun_steps":3,"pwm_ms":20}` | Rust 版 0.11.0 起。`autorun_steps`：autorun 每一輪往前、往後各幾個週期，1 到 10。`pwm_ms`：PWM 週期 10 到 30 ms，預設 20（SG90 標稱值，其他值是實驗用）。都存 NVS。`action` 的 `steps` 上限也從 6 放寬到 10（MicroPython 暫時版仍是 6，亮亮的工具仍限 6） |
 | `{"cmd":"mode","autorun_gait":"forward"}` | Rust 版 0.12.0 起。autorun 每一輪用的步態：`walk`（walk、walk_back，週期 4 秒）或 `forward`（原廠 forward、backward，週期 0.8 秒）。存 NVS |
 | `{"cmd":"mode","interleave":true,"pwm_ms":40}` | Rust 版 0.13.0 起。`interleave`：左側 4 顆（0、2、4、6）在 PWM 週期開頭、右側 4 顆（1、3、5、7）延後半個週期送脈衝，同一時間只驅動 4 顆，優先於 `stagger`。`pwm_ms` 上限放寬到 40。都存 NVS |
+| `{"cmd":"mode","max_driven":5}` | Rust 版 0.14.0 起。同一時間最多幾顆有 PWM，1 到 8，預設 8（不啟用）。小於啟用顆數時動態輪流：每 120 ms 依「還要轉的角度 + 停止出力秒數 × 20」挑出力的舵機，每次最多換上 2 顆。實測在電源不足時比不輪流更容易 brownout（docs/05 V19 輪流）。存 NVS |
 | `{"cmd":"mode","clear_counts":true}` | 把 NVS 裡的開機次數與 brownout 次數清零。動作中回 `busy` |
 | status 的計數欄位（0.10.0 起） | `boot_count`、`brownout_count`：NVS 累計的開機與 brownout 重開次數，開機時更新，不接電腦跑也能事後讀；`autorun`、`autorun_paused`、`autorun_rounds`（這次開機排了幾輪） |
 | mode 的保存（Rust 版 0.9.1 起） | `dry_run` 以外的設定存進 NVS，重開機後保留。回應的 `persist` 為 `pending`（排程器閒置時寫入）、`unchanged` 或 `unavailable`；`status` 的 `persist_pending` 變回 false 表示已寫入 |

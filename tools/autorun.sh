@@ -11,13 +11,14 @@ set -euo pipefail
 
 usage() {
   cat <<'HELP'
-tools/autorun.sh：控制四足機器人的開機自動來回（autorun，韌體 0.13.0 起）
+tools/autorun.sh：控制四足機器人的開機自動來回（autorun，韌體 0.14.0 起）
 
 autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一顆），接著不斷重複：
 往前 N 個週期、往後 N 個週期。設定存在板子的 NVS，brownout 重開後會自己接著跑，
 不接電腦也會跑。開發板的 USB 要接電腦，這個腳本才能下指令。
 
 想要快：tools/autorun.sh --fast --minutes 0（原廠快速步態，一直跑到 Ctrl-C）
+電源只撐得住約 5 顆時：固定停用 3 顆，例如 tools/autorun.sh --fast --disabled 4,5,1 --minutes 0
 
 用法：tools/autorun.sh [選項]
 
@@ -38,6 +39,11 @@ autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一�
   --max-moving K   同一時間最多幾顆舵機在轉，1 到 8。預設 8。少於 8 也會讓步態變慢
   --stagger        8 顆的 PWM 脈衝錯開開始時間（相鄰 2.4 ms），分散舵機同時起動的電流。
                    不給就關閉。電源接近極限時可以試試
+  --max-driven K   同一時間最多 K 顆舵機有 PWM（出力），1 到 8。預設 8 表示不啟用（韌體 0.14.0 起）。
+                   小於 8 時動態輪流：每 120 ms 挑「還要轉最多、停止出力最久」的 K 顆出力，
+                   其餘暫時不出力（會短暫變軟）；每次最多換上 2 顆，停最久的一定會輪到。
+                   實測（docs/05 V19 輪流）：電源不足時比不輪流更容易 brownout，
+                   因為每次恢復出力的舵機都會全速轉回目標。電源不足時改用 --disabled 固定停用
   --interleave     左側 4 顆（0、2、4、6）與右側 4 顆（1、3、5、7）的脈衝錯開半個 PWM 週期，
                    同一時間只驅動 4 顆（韌體 0.13.0 起）。可搭配 --pwm-ms 40 讓兩組間隔 20 ms。
                    電源只撐得住約 5 顆同時動作時用
@@ -55,6 +61,8 @@ autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一�
       最快：原廠快速步態，往前、往後各 10 個週期輪流，一直跑到按 Ctrl-C
   tools/autorun.sh --fast --keep
       最快，設好就結束腳本，autorun 留著跑；之後拔掉 USB 也會跑
+  tools/autorun.sh --fast --disabled 4,5,1 --minutes 0
+      電源只撐得住約 5 顆時：固定停用 3 顆（這 3 隻關節不出力），快速步態一直跑到按 Ctrl-C
   tools/autorun.sh --status
       看目前設定與開機、brownout 累計次數
   tools/autorun.sh

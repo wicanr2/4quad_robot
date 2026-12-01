@@ -13,6 +13,8 @@ autorun：開機 3 秒後逐顆接上舵機，重複往前 N 個週期、往後 
   --slew D         每顆舵機轉速上限 30 到 600 度/秒（預設 240）
   --max-moving K   同時轉動的舵機上限 1 到 8（預設 8）
   --stagger        8 顆的 PWM 脈衝錯開開始時間（相鄰 2.4 ms），分散舵機同時起動的電流
+  --max-driven K    同一時間最多 K 顆有 PWM，1 到 8（預設 8 表示不啟用）。小於 8 時動態輪流：
+                   每 120 ms 挑「還要轉最多、停最久」的 K 顆出力，其餘暫時不出力（韌體 0.14.0 起）
   --interleave     左右兩組各 4 顆，脈衝錯開半個 PWM 週期，同一時間只驅動 4 顆（韌體 0.13.0 起）
   --disabled LIST  停用的舵機 index，逗號分隔，例如 6,7；寫 none 表示全部啟用；不給就沿用 NVS 裡的設定
   --keep           設定好就離開，autorun 留著繼續跑（不接電腦也會跑）
@@ -41,6 +43,7 @@ p.add_argument("--slew", type=float)
 p.add_argument("--max-moving", type=int)
 p.add_argument("--stagger", action="store_true")
 p.add_argument("--interleave", action="store_true")
+p.add_argument("--max-driven", type=int, default=8)
 p.add_argument("--disabled")
 p.add_argument("--keep", action="store_true")
 p.add_argument("--off", action="store_true")
@@ -118,15 +121,15 @@ t_start = time.time()
 base = None
 done_total, last_done, last_up = 0, 0, 0
 
-FIELDS = ("autorun", "autorun_gait", "autorun_steps", "pwm_ms", "speed", "slew", "max_moving", "attached", "current",
+FIELDS = ("autorun", "autorun_gait", "autorun_steps", "max_driven", "pwm_ms", "speed", "slew", "max_moving", "attached", "current",
           "uptime_ms", "boot_count", "brownout_count", "reset_reason", "fw")
 
 try:
     st0 = status()
     if st0 is None:
         sys.exit("讀不到狀態，確認板子有電、序列埠正確")
-    if "interleave" not in st0:
-        sys.exit("韌體 %s 沒有 interleave，要 0.13.0 以上（rust/flash.sh 燒錄）" % st0.get("fw"))
+    if "max_driven" not in st0:
+        sys.exit("韌體 %s 沒有 max_driven，要 0.14.0 以上（rust/flash.sh 燒錄）" % st0.get("fw"))
     if a.status:
         print(json.dumps({k: st0.get(k) for k in FIELDS}, ensure_ascii=False))
         sys.exit(0)
@@ -137,15 +140,15 @@ try:
 
     mode = {"cmd": "mode", "dry_run": False, "autorun": True, "autorun_gait": a.gait, "autorun_steps": a.steps,
             "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew, "max_moving": a.max_moving, "stagger": a.stagger,
-            "interleave": a.interleave}
+            "interleave": a.interleave, "max_driven": a.max_driven}
     if a.disabled is not None:
         mode["disabled"] = [] if a.disabled == "none" else [int(x) for x in a.disabled.split(",") if x.strip()]
     r = req(mode)
     if not r or not r.get("ok"):
         sys.exit("設定被拒絕：%s" % r)
-    print("autorun 開啟：步態 %s，每輪往前、往後各 %d 個週期，PWM %d ms，速度 %.2f，轉速上限 %.0f 度/秒，同時最多 %d 顆，錯開相位 %s，左右交錯 %s，停用 %s"
+    print("autorun 開啟：步態 %s，每輪往前、往後各 %d 個週期，PWM %d ms，速度 %.2f，轉速上限 %.0f 度/秒，同時最多 %d 顆，錯開相位 %s，左右交錯 %s，同時出力最多 %d 顆，停用 %s"
           % (a.gait, a.steps, a.pwm_ms, a.speed, a.slew, a.max_moving, "開" if a.stagger else "關",
-             "開" if a.interleave else "關", r.get("disabled")), flush=True)
+             "開" if a.interleave else "關", a.max_driven, r.get("disabled")), flush=True)
     if a.slew < 120 or a.max_moving < 8:
         print("提醒：轉速上限低於 120 或同時轉動少於 8 顆時，步態跟不上設計的角度，會明顯變慢、變形", flush=True)
     # 等設定寫進 NVS（韌體在寫入前不會開始，避免第一輪中途重開就沒存到）
@@ -191,7 +194,7 @@ if base is None:
 # 關掉時沒有再重開，就用最後讀到的 done；重開過則上一段已計入
 total = done_total + (end["done"] if end["uptime_ms"] >= last_up else last_done)
 boots0, bo0 = base["boot_count"], base["brownout_count"]
-summary = {"minutes": round(minutes, 2), "gait": a.gait, "stagger": a.stagger, "interleave": a.interleave, "disabled": end.get("disabled"), "steps": a.steps, "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew,
+summary = {"minutes": round(minutes, 2), "max_driven": a.max_driven, "gait": a.gait, "stagger": a.stagger, "interleave": a.interleave, "disabled": end.get("disabled"), "steps": a.steps, "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew,
            "max_moving": a.max_moving, "actions_done": total, "boots": end["boot_count"] - boots0,
            "brownouts": end["brownout_count"] - bo0}
 summary["brownouts_per_min"] = round(summary["brownouts"] / minutes, 2) if minutes > 0 else None

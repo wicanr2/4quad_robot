@@ -12,7 +12,7 @@ use esp_idf_svc::{
     sys,
 };
 use quad_core::{
-    motion::{limit_moving, slew_budget, Action, EnqueueError, Scheduler},
+    motion::{limit_moving, select_driven, slew_budget, Action, EnqueueError, Scheduler, DRIVE_AGE_GAIN},
     protocol::{error, parse_line, with_id, Command},
     kinematics,
     servo::Calibration,
@@ -29,6 +29,12 @@ pub const PERIOD: Duration = Duration::from_millis(20);
 /// 這一步無法限速（不知道實際位置），間隔要夠讓前一顆轉完。
 /// 0.11.0 從 300 ms 改 800 ms：電源較弱時 brownout 多發生在逐顆接上的階段（docs/05 V19）
 pub const ATTACH_GAP: Duration = Duration::from_millis(800);
+/// 動態輪流（max_driven < 啟用顆數）重新挑選的間隔。要大於兩個 PWM 週期（40 ms 週期時 80 ms），
+/// 同一通道才不會在寫入間隔內又被切換
+pub const ROTATE_GAP: Duration = Duration::from_millis(120);
+/// 每次輪流最多讓幾顆原本沒出力的舵機恢復出力，與換上所需的分數差（度）
+const ROTATE_MAX_NEW: usize = 2;
+const ROTATE_MARGIN_DEG: f32 = 2.0;
 /// 每顆舵機的轉速上限預設值（度/秒）。原廠步態最快的關節約 190 度/秒（front_back），不受影響；
 /// 平滑接續、stop、單顆指令這類突然的跳動會被限制，降低電流尖峰。可用 mode 的 slew 調整
 pub const DEFAULT_SLEW_DEG_PER_S: f32 = 240.0;
@@ -64,6 +70,8 @@ pub struct State {
     pub interleave: bool,
     /// 同時轉動的關節上限
     pub max_moving: u8,
+    /// 同一時間最多幾顆有 PWM（動態輪流），8 表示不啟用
+    pub max_driven: u8,
     /// 停用的關節：不輸出 PWM，舵機不出力
     pub disabled: [bool; JOINTS],
     /// NVS；開不了就是 None，設定只在這次開機有效
@@ -131,6 +139,7 @@ pub fn new_state(reset_reason: &'static str, store: Option<EspNvs<NvsDefault>>) 
         stagger: false,
         interleave: false,
         max_moving: JOINTS as u8,
+        max_driven: JOINTS as u8,
         disabled: [false; JOINTS],
         store,
         saved,
@@ -165,6 +174,7 @@ impl State {
         self.stagger = s.stagger;
         self.interleave = s.interleave;
         self.max_moving = s.max_moving;
+        self.max_driven = s.max_driven;
         self.disabled = s.disabled;
         self.autorun = s.autorun;
         self.autorun_steps = s.autorun_steps;
@@ -178,6 +188,7 @@ impl State {
             stagger: self.stagger,
             interleave: self.interleave,
             max_moving: self.max_moving,
+            max_driven: self.max_driven,
             slew_dps: self.slew_dps,
             budget_dps: self.budget_dps,
             speed: self.sched.speed(),
@@ -259,6 +270,7 @@ impl State {
             "stagger": self.stagger,
             "interleave": self.interleave,
             "max_moving": self.max_moving,
+            "max_driven": self.max_driven,
             "disabled": (0..JOINTS).filter(|&j| self.disabled[j]).collect::<Vec<_>>(),
             "attached": self.attached,
             "reset_reason": self.reset_reason,
@@ -329,7 +341,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed, slew, budget, stagger, interleave, max_moving, disabled, reset, autorun, clear_counts, autorun_steps, pwm_ms, autorun_gait } => {
+        Command::Mode { dry_run, speed, slew, budget, stagger, interleave, max_moving, max_driven, disabled, reset, autorun, clear_counts, autorun_steps, pwm_ms, autorun_gait } => {
             if clear_counts {
                 // 寫 flash 會讓控制迴圈停頓，動作中不清
                 if s.sched.busy() {
@@ -383,6 +395,9 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             if let Some(v) = max_moving {
                 s.max_moving = v;
             }
+            if let Some(v) = max_driven {
+                s.max_driven = v;
+            }
             if let Some(v) = disabled {
                 s.disabled = v;
             }
@@ -395,6 +410,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
                 "stagger": s.stagger,
                 "interleave": s.interleave,
                 "max_moving": s.max_moving,
+                "max_driven": s.max_driven,
                 "disabled": (0..JOINTS).filter(|&j| s.disabled[j]).collect::<Vec<_>>(),
                 "autorun": s.autorun,
                 "autorun_steps": s.autorun_steps,
@@ -422,16 +438,24 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
         let mut last_attach = Instant::now() - ATTACH_GAP;
         // 實際送給舵機的姿勢：排程器的目標姿勢經過轉速限制
         let mut out: Pose = HOME;
+        // 動態輪流：每顆最後一次真的寫出去的角度、停止出力的時刻、這一輪要出力的舵機
+        let mut sent: Pose = HOME;
+        let mut off_since: [Option<Instant>; JOINTS] = [None; JOINTS];
+        let mut driven = [false; JOINTS];
+        let mut last_rotate = Instant::now() - ROTATE_GAP;
         // 診斷：每 10 秒印一次迭代數、最長迭代、最長單次 PWM 寫入、實際睡眠總時間
         let mut diag_t = Instant::now();
         let (mut d_iter, mut d_max_iter, mut d_max_write, mut d_slept) = (0u32, 0u32, 0u32, 0u64);
         loop {
             let t0 = Instant::now();
             d_iter += 1;
-            let (pose, calib, dry, engaged, max_step, max_total, stagger, interleave, max_moving, disabled, pwm_ms) = {
+            let (pose, calib, dry, engaged, max_step, max_total, stagger, interleave, max_moving, disabled, pwm_ms, max_driven) = {
                 let mut s = st.lock().unwrap();
                 let disabled = s.disabled;
-                let ready = s.dry_run || (0..JOINTS).all(|j| disabled[j] || servos.is_on(j));
+                let enabled_n = disabled.iter().filter(|d| !**d).count();
+                // 動態輪流時不會 8 顆同時接上，不等全部接上就開始
+                let rotating = (s.max_driven as usize) < enabled_n;
+                let ready = s.dry_run || rotating || (0..JOINTS).all(|j| disabled[j] || servos.is_on(j));
                 // 舵機還沒全部接上前不推進排程，動作等全部接上才開始
                 s.autorun_if_idle();
                 let target = if ready || !s.engaged { s.sched.tick(now_ms()) } else { s.sched.pose() };
@@ -450,6 +474,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
                     s.max_moving as usize,
                     disabled,
                     s.pwm_ms,
+                    s.max_driven as usize,
                 )
             };
             if pwm_ms != servos.period_ms() && servos.set_period_ms(pwm_ms).is_err() {
@@ -477,7 +502,48 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
             };
             let lag = (0..JOINTS).map(|j| (pose[j] - out[j]).abs()).fold(0.0f32, f32::max);
             let pose = out;
-            if !dry && engaged {
+            let enabled_n = disabled.iter().filter(|d| !**d).count();
+            let rotating = max_driven < enabled_n;
+            if !dry && engaged && rotating {
+                // 動態輪流：每 ROTATE_GAP 重挑一次要出力的舵機，分數 = 還要轉的角度 + 停止出力的秒數 × DRIVE_AGE_GAIN
+                if last_rotate.elapsed() >= ROTATE_GAP {
+                    let now = Instant::now();
+                    let on_now: [bool; JOINTS] = core::array::from_fn(|j| servos.is_on(j));
+                    let score: [f32; JOINTS] = core::array::from_fn(|j| {
+                        let age = off_since[j].map_or(if on_now[j] { 0.0 } else { 10.0 }, |t| (now - t).as_secs_f32());
+                        (pose[j] - sent[j]).abs() + age * DRIVE_AGE_GAIN
+                    });
+                    let enabled: [bool; JOINTS] = core::array::from_fn(|j| !disabled[j]);
+                    driven = select_driven(&on_now, &score, &enabled, max_driven, ROTATE_MAX_NEW, ROTATE_MARGIN_DEG);
+                    last_rotate = now;
+                }
+                let mut err = false;
+                for j in 0..JOINTS {
+                    if disabled[j] || !driven[j] {
+                        if servos.is_on(j) {
+                            match servos.off(j) {
+                                Ok(true) => off_since[j] = Some(Instant::now()),
+                                Ok(false) => {}
+                                Err(_) => err = true,
+                            }
+                        }
+                        continue;
+                    }
+                    let tw = Instant::now();
+                    match servos.write(j, calib.pulse_us(j, pose[j])) {
+                        Ok(true) => {
+                            sent[j] = pose[j];
+                            off_since[j] = None;
+                        }
+                        Ok(false) => {}
+                        Err(_) => err = true,
+                    }
+                    d_max_write = d_max_write.max(tw.elapsed().as_micros() as u32);
+                }
+                if err {
+                    st.lock().unwrap().errors += 1;
+                }
+            } else if !dry && engaged {
                 let mut err = false;
                 for j in 0..JOINTS {
                     if disabled[j] {
@@ -488,7 +554,9 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
                     }
                     if servos.is_on(j) {
                         let tw = Instant::now();
-                        err |= servos.write(j, calib.pulse_us(j, pose[j])).is_err();
+                        if let Ok(true) = servos.write(j, calib.pulse_us(j, pose[j])).inspect_err(|_| err = true) {
+                            sent[j] = pose[j];
+                        }
                         d_max_write = d_max_write.max(tw.elapsed().as_micros() as u32);
                     }
                 }

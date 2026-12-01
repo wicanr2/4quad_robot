@@ -1,5 +1,6 @@
 //! 存在 NVS 的執行設定：mode 指令設過的值，重開機後保留。
 //!
+//! 版本 5 編碼成 14 bytes（最後一個 byte 是 max_driven），其餘同版本 4。
 //! 版本 4 編碼成 13 bytes：版本、停用遮罩、脈衝排列（bit0 stagger、bit1 interleave）、同時轉動上限、轉速上限（u16 LE）、總量上限（u16 LE）、
 //! 速度百分比、autorun、autorun 步數、PWM 週期（ms）、autorun 步態。
 //! 版本 1（9 bytes）、2（10 bytes，加 autorun）、3（12 bytes，加步數與 PWM 週期）照樣讀，缺的欄位用預設值。
@@ -10,8 +11,9 @@ use crate::servo::{PWM_MS_DEFAULT, PWM_MS_RANGE};
 use crate::protocol::{BUDGET_RANGE, SLEW_RANGE};
 use crate::JOINTS;
 
-pub const VERSION: u8 = 4;
-pub const LEN: usize = 13;
+pub const VERSION: u8 = 5;
+pub const LEN: usize = 14;
+const LEN_V4: usize = 13;
 const LEN_V1: usize = 9;
 const LEN_V2: usize = 10;
 const LEN_V3: usize = 12;
@@ -72,6 +74,8 @@ pub struct Settings {
     /// PWM 週期（ms）
     pub pwm_ms: u8,
     pub autorun_gait: AutorunGait,
+    /// 同一時間最多幾顆有 PWM（動態輪流），8 表示不啟用
+    pub max_driven: u8,
 }
 
 impl Default for Settings {
@@ -88,6 +92,7 @@ impl Default for Settings {
             autorun_steps: AUTORUN_STEPS_DEFAULT,
             pwm_ms: PWM_MS_DEFAULT,
             autorun_gait: AutorunGait::Walk,
+            max_driven: JOINTS as u8,
         }
     }
 }
@@ -111,19 +116,25 @@ impl Settings {
             self.autorun_steps,
             self.pwm_ms,
             self.autorun_gait.code(),
+            self.max_driven,
         ]
     }
 
     /// 解不出來（長度、版本、範圍不對）就回傳 None
     pub fn decode(b: &[u8]) -> Option<Self> {
         let walk = AutorunGait::Walk;
-        let (autorun, autorun_steps, pwm_ms, autorun_gait) = match (b.first(), b.len()) {
-            (Some(1), LEN_V1) => (false, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT, walk),
-            (Some(2), LEN_V2) if b[9] <= 1 => (b[9] == 1, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT, walk),
-            (Some(3), LEN_V3) if b[9] <= 1 => (b[9] == 1, b[10], b[11], walk),
-            (Some(&VERSION), LEN) if b[9] <= 1 => (b[9] == 1, b[10], b[11], AutorunGait::from_code(b[12])?),
+        let all = JOINTS as u8;
+        let (autorun, autorun_steps, pwm_ms, autorun_gait, max_driven) = match (b.first(), b.len()) {
+            (Some(1), LEN_V1) => (false, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT, walk, all),
+            (Some(2), LEN_V2) if b[9] <= 1 => (b[9] == 1, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT, walk, all),
+            (Some(3), LEN_V3) if b[9] <= 1 => (b[9] == 1, b[10], b[11], walk, all),
+            (Some(4), LEN_V4) if b[9] <= 1 => (b[9] == 1, b[10], b[11], AutorunGait::from_code(b[12])?, all),
+            (Some(&VERSION), LEN) if b[9] <= 1 => (b[9] == 1, b[10], b[11], AutorunGait::from_code(b[12])?, b[13]),
             _ => return None,
         };
+        if !(1..=all).contains(&max_driven) {
+            return None;
+        }
         if b[2] > 3 {
             return None;
         }
@@ -141,7 +152,7 @@ impl Settings {
             && (SPEED_MIN..=SPEED_MAX).contains(&speed)
             && (1..=MAX_STEPS).contains(&autorun_steps)
             && (PWM_MS_RANGE.0..=PWM_MS_RANGE.1).contains(&pwm_ms);
-        ok.then_some(Self { disabled, stagger: b[2] & 1 != 0, interleave: b[2] & 2 != 0, max_moving, slew_dps: slew, budget_dps: budget, speed, autorun, autorun_steps, pwm_ms, autorun_gait })
+        ok.then_some(Self { disabled, stagger: b[2] & 1 != 0, interleave: b[2] & 2 != 0, max_moving, slew_dps: slew, budget_dps: budget, speed, autorun, autorun_steps, pwm_ms, autorun_gait, max_driven })
     }
 }
 
@@ -166,7 +177,12 @@ mod tests {
         s.autorun_gait = AutorunGait::Forward;
         s.interleave = true;
         s.pwm_ms = 40;
+        s.max_driven = 5;
         assert_eq!(Settings::decode(&s.encode()), Some(s));
+        // 版本 4：沒有 max_driven，用 8
+        let mut v4 = s.encode();
+        v4[0] = 4;
+        assert_eq!(Settings::decode(&v4[..LEN_V4]).unwrap().max_driven, 8);
         s.pwm_ms = 25;
         // 版本 3：沒有步態欄位，用 walk
         let mut v3 = s.encode();
@@ -189,7 +205,10 @@ mod tests {
     fn rejects_bad_blobs() {
         let good = Settings::default().encode();
         assert_eq!(Settings::decode(&good[..8]), None);
-        assert_eq!(Settings::decode(&good[..LEN_V3]), None, "版本 4 卻只有 12 bytes");
+        assert_eq!(Settings::decode(&good[..LEN_V4]), None, "版本 5 卻只有 13 bytes");
+        let mut b = good;
+        b[13] = 0;
+        assert_eq!(Settings::decode(&b), None, "max_driven 0");
         let mut b = good;
         b[12] = 2;
         assert_eq!(Settings::decode(&b), None, "步態代碼只有 0、1");

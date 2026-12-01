@@ -388,6 +388,56 @@ pub fn limit_moving(prev: &Pose, next: &Pose, target: &Pose, n: usize) -> Pose {
     out
 }
 
+/// 動態輪流送脈衝：最多 n 顆有 PWM，其餘暫時不出力（使用者觀察：電源只撐得住約 5 顆同時動作，docs/05 V19）。
+/// 分數 = 還要轉的角度（度）+ 停止出力的秒數 × AGE_GAIN，分數高的優先；停太久的一定會輪到，
+/// 避免撐身體的抬腿舵機一直沒出力而垮掉。
+/// 每次呼叫最多換上 max_new 顆原本沒出力的（剛恢復出力的舵機會全速轉到目標，換太多顆電流會疊起來），
+/// 新的分數要比被換掉的高出 margin 才換，避免來回跳。停用的關節一律不出力。
+pub fn select_driven(
+    prev: &[bool; JOINTS],
+    score: &[f32; JOINTS],
+    enabled: &[bool; JOINTS],
+    n: usize,
+    max_new: usize,
+    margin: f32,
+) -> [bool; JOINTS] {
+    let mut on = [false; JOINTS];
+    for j in 0..JOINTS {
+        on[j] = prev[j] && enabled[j];
+    }
+    let count = |on: &[bool; JOINTS]| on.iter().filter(|x| **x).count();
+    // 超過 n：先拿掉分數最低的
+    while count(&on) > n {
+        let w = (0..JOINTS).filter(|&j| on[j]).min_by(|&a, &b| score[a].total_cmp(&score[b])).unwrap();
+        on[w] = false;
+    }
+    let mut added = 0;
+    while added < max_new {
+        let Some(c) = (0..JOINTS).filter(|&j| enabled[j] && !on[j]).max_by(|&a, &b| score[a].total_cmp(&score[b])) else {
+            break;
+        };
+        if count(&on) < n {
+            on[c] = true;
+            added += 1;
+            continue;
+        }
+        let Some(w) = (0..JOINTS).filter(|&j| on[j]).min_by(|&a, &b| score[a].total_cmp(&score[b])) else {
+            break;
+        };
+        if score[c] > score[w] + margin {
+            on[w] = false;
+            on[c] = true;
+            added += 1;
+        } else {
+            break;
+        }
+    }
+    on
+}
+
+/// select_driven 的分數：每停止出力 1 秒加這麼多度
+pub const DRIVE_AGE_GAIN: f32 = 20.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,6 +670,63 @@ mod tests {
         s.tick(BLEND_MS as u64 + 3 * 4000 + 20);
         assert!(!s.busy());
         assert_eq!(s.done(), 1);
+    }
+
+    #[test]
+    fn select_driven_limits_count_and_new() {
+        let all = [true; JOINTS];
+        // 從全部不出力開始：每次最多換上 2 顆，四次後滿 5 顆
+        let mut on = [false; JOINTS];
+        let score = [1.0, 8.0, 3.0, 7.0, 2.0, 6.0, 5.0, 4.0];
+        on = select_driven(&on, &score, &all, 5, 2, 2.0);
+        assert_eq!(on.iter().filter(|x| **x).count(), 2);
+        assert!(on[1] && on[3], "分數最高的先：{on:?}");
+        on = select_driven(&on, &score, &all, 5, 2, 2.0);
+        on = select_driven(&on, &score, &all, 5, 2, 2.0);
+        assert_eq!(on.iter().filter(|x| **x).count(), 5);
+        assert_eq!(on, [false, true, false, true, false, true, true, true]);
+        // 分數差不到 margin 不換
+        let mut s2 = score;
+        s2[2] = 5.0; // 比出力中最低的 4.0 高 1，不到 2
+        assert_eq!(select_driven(&on, &s2, &all, 5, 2, 2.0), on);
+        // 高出 margin 就換掉最低的
+        s2[2] = 9.0;
+        let next = select_driven(&on, &s2, &all, 5, 2, 2.0);
+        assert!(next[2] && !next[7] && next.iter().filter(|x| **x).count() == 5);
+    }
+
+    #[test]
+    fn select_driven_respects_disabled_and_shrink() {
+        let mut enabled = [true; JOINTS];
+        enabled[1] = false;
+        let score = [1.0, 99.0, 3.0, 7.0, 2.0, 6.0, 5.0, 4.0];
+        let on = select_driven(&[true; JOINTS], &score, &enabled, 5, 2, 2.0);
+        assert!(!on[1], "停用的不出力");
+        assert_eq!(on.iter().filter(|x| **x).count(), 5);
+        assert!(!on[0] && !on[4], "超過上限時先拿掉分數最低的");
+        // n 不小於啟用數時全部出力
+        let on = select_driven(&[false; JOINTS], &score, &[true; JOINTS], 8, 8, 2.0);
+        assert_eq!(on, [true; JOINTS]);
+    }
+
+    #[test]
+    fn select_driven_rotates_with_age() {
+        // 角度都不變時，靠停用時間的分數輪流：模擬 120 ms 一次，每顆都會輪到
+        let all = [true; JOINTS];
+        let mut on = [false; JOINTS];
+        let mut off_s = [0.0f32; JOINTS];
+        let mut ever = [false; JOINTS];
+        for _ in 0..60 {
+            let score: [f32; JOINTS] = core::array::from_fn(|j| off_s[j] * DRIVE_AGE_GAIN);
+            on = select_driven(&on, &score, &all, 5, 2, 2.0);
+            for j in 0..JOINTS {
+                ever[j] |= on[j];
+                off_s[j] = if on[j] { 0.0 } else { off_s[j] + 0.12 };
+            }
+            assert!(on.iter().filter(|x| **x).count() <= 5);
+        }
+        assert_eq!(ever, [true; JOINTS]);
+        assert!(off_s.iter().all(|s| *s < 1.5), "沒有一顆停超過 1.5 秒：{off_s:?}");
     }
 
     #[test]
