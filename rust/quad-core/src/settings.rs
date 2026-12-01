@@ -1,6 +1,6 @@
 //! 存在 NVS 的執行設定：mode 指令設過的值，重開機後保留。
 //!
-//! 版本 4 編碼成 13 bytes：版本、停用遮罩、stagger、同時轉動上限、轉速上限（u16 LE）、總量上限（u16 LE）、
+//! 版本 4 編碼成 13 bytes：版本、停用遮罩、脈衝排列（bit0 stagger、bit1 interleave）、同時轉動上限、轉速上限（u16 LE）、總量上限（u16 LE）、
 //! 速度百分比、autorun、autorun 步數、PWM 週期（ms）、autorun 步態。
 //! 版本 1（9 bytes）、2（10 bytes，加 autorun）、3（12 bytes，加步數與 PWM 週期）照樣讀，缺的欄位用預設值。
 //! 版本不符或值超出範圍就當作沒有存過，用預設值。`dry_run` 不存：它是測試用的暫時狀態。
@@ -59,6 +59,8 @@ pub const AUTORUN_STEPS_DEFAULT: u8 = 3;
 pub struct Settings {
     pub disabled: [bool; JOINTS],
     pub stagger: bool,
+    /// 左右兩組脈衝錯開半個 PWM 週期，同一時間只有 4 顆收到脈衝
+    pub interleave: bool,
     pub max_moving: u8,
     pub slew_dps: f32,
     pub budget_dps: f32,
@@ -77,6 +79,7 @@ impl Default for Settings {
         Self {
             disabled: [false; JOINTS],
             stagger: false,
+            interleave: false,
             max_moving: JOINTS as u8,
             slew_dps: 240.0,
             budget_dps: 4000.0,
@@ -97,7 +100,7 @@ impl Settings {
         [
             VERSION,
             mask,
-            self.stagger as u8,
+            self.stagger as u8 | (self.interleave as u8) << 1,
             self.max_moving,
             slew[0],
             slew[1],
@@ -121,7 +124,7 @@ impl Settings {
             (Some(&VERSION), LEN) if b[9] <= 1 => (b[9] == 1, b[10], b[11], AutorunGait::from_code(b[12])?),
             _ => return None,
         };
-        if b[2] > 1 {
+        if b[2] > 3 {
             return None;
         }
         let mut disabled = [false; JOINTS];
@@ -138,7 +141,7 @@ impl Settings {
             && (SPEED_MIN..=SPEED_MAX).contains(&speed)
             && (1..=MAX_STEPS).contains(&autorun_steps)
             && (PWM_MS_RANGE.0..=PWM_MS_RANGE.1).contains(&pwm_ms);
-        ok.then_some(Self { disabled, stagger: b[2] == 1, max_moving, slew_dps: slew, budget_dps: budget, speed, autorun, autorun_steps, pwm_ms, autorun_gait })
+        ok.then_some(Self { disabled, stagger: b[2] & 1 != 0, interleave: b[2] & 2 != 0, max_moving, slew_dps: slew, budget_dps: budget, speed, autorun, autorun_steps, pwm_ms, autorun_gait })
     }
 }
 
@@ -161,7 +164,10 @@ mod tests {
         s.autorun_steps = 10;
         s.pwm_ms = 25;
         s.autorun_gait = AutorunGait::Forward;
+        s.interleave = true;
+        s.pwm_ms = 40;
         assert_eq!(Settings::decode(&s.encode()), Some(s));
+        s.pwm_ms = 25;
         // 版本 3：沒有步態欄位，用 walk
         let mut v3 = s.encode();
         v3[0] = 3;

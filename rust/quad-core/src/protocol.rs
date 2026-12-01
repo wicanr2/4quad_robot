@@ -33,6 +33,8 @@ pub enum Command {
         budget: Option<f32>,
         /// 8 個 PWM 錯開相位
         stagger: Option<bool>,
+        /// 左右兩組脈衝錯開半個 PWM 週期
+        interleave: Option<bool>,
         /// 同時轉動的關節上限 1..8
         max_moving: Option<u8>,
         /// 停用的關節（不輸出 PWM，舵機不出力）；空陣列表示全部啟用
@@ -68,6 +70,7 @@ struct Raw {
     slew: Option<Value>,
     budget: Option<Value>,
     stagger: Option<Value>,
+    interleave: Option<Value>,
     max_moving: Option<Value>,
     disabled: Option<Value>,
     reset: Option<Value>,
@@ -212,6 +215,10 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
             };
             let slew = range(&r.slew, SLEW_RANGE, "slew must be 30..600")?;
             let budget = range(&r.budget, BUDGET_RANGE, "budget must be 60..4000")?;
+            let interleave = match &r.interleave {
+                None => None,
+                Some(v) => Some(v.as_bool().ok_or_else(|| error("interleave must be true or false"))?),
+            };
             let stagger = match &r.stagger {
                 None => None,
                 Some(v) => Some(v.as_bool().ok_or_else(|| error("stagger must be true or false"))?),
@@ -274,6 +281,7 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
                 slew,
                 budget,
                 stagger,
+                interleave,
                 max_moving,
                 disabled,
                 reset,
@@ -310,11 +318,11 @@ mod tests {
             Ok(Command::Action { action: Action::Hello, steps: DEFAULT_STEPS })
         );
         assert_eq!(cmd(r#"{"cmd":"servo","index":7,"deg":200}"#), Ok(Command::Servo { index: 7, deg: 180 }));
-        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None }));
-        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None, stagger: None, interleave: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None, stagger: None, interleave: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None }));
         assert_eq!(
             cmd(r#"{"cmd":"mode","slew":120,"budget":400}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, interleave: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
         );
         assert_eq!(cmd(r#"{"cmd":"auth","token":"abc"}"#), Ok(Command::Auth { token: "abc".into() }));
         assert_eq!(cmd(r#"{"cmd":"stance"}"#), Ok(Command::Stance { z: -55.0, fwd: [0.0; 4] }));
@@ -353,11 +361,11 @@ mod tests {
         mask[4] = true;
         assert_eq!(
             cmd(r#"{"cmd":"mode","stagger":true,"max_moving":3,"disabled":[4]}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: Some(true), max_moving: Some(3), disabled: Some(mask), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: Some(true), interleave: None, max_moving: Some(3), disabled: Some(mask), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
         );
         assert_eq!(
             cmd(r#"{"cmd":"mode","disabled":[]}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: Some([false; JOINTS]), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: None, interleave: None, max_moving: None, disabled: Some([false; JOINTS]), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
         );
         assert_eq!(cmd(r#"{"cmd":"mode","max_moving":0}"#).unwrap_err()["error"], "max_moving must be 1..8");
         assert_eq!(cmd(r#"{"cmd":"mode","disabled":[8]}"#).unwrap_err()["error"], "disabled must be an array of index 0..7");
@@ -368,10 +376,12 @@ mod tests {
         assert_eq!(cmd(r#"{"cmd":"mode","autorun":"on"}"#).unwrap_err()["error"], "autorun must be true or false");
         assert!(matches!(cmd(r#"{"cmd":"mode","autorun_steps":10,"pwm_ms":25}"#), Ok(Command::Mode { autorun_steps: Some(10), pwm_ms: Some(25), .. })));
         assert_eq!(cmd(r#"{"cmd":"mode","autorun_steps":11}"#).unwrap_err()["error"], "autorun_steps must be 1..10");
-        assert_eq!(cmd(r#"{"cmd":"mode","pwm_ms":5}"#).unwrap_err()["error"], "pwm_ms must be 10..30");
+        assert_eq!(cmd(r#"{"cmd":"mode","pwm_ms":5}"#).unwrap_err()["error"], "pwm_ms must be 10..40");
+        assert!(matches!(cmd(r#"{"cmd":"mode","interleave":true,"pwm_ms":40}"#), Ok(Command::Mode { interleave: Some(true), pwm_ms: Some(40), .. })));
+        assert_eq!(cmd(r#"{"cmd":"mode","interleave":1}"#).unwrap_err()["error"], "interleave must be true or false");
         assert!(matches!(cmd(r#"{"cmd":"mode","autorun_gait":"forward"}"#), Ok(Command::Mode { autorun_gait: Some(AutorunGait::Forward), .. })));
         assert_eq!(cmd(r#"{"cmd":"mode","autorun_gait":"run"}"#).unwrap_err()["error"], "autorun_gait must be walk or forward");
-        assert_eq!(cmd(r#"{"cmd":"mode","pwm_ms":20.5}"#).unwrap_err()["error"], "pwm_ms must be 10..30");
+        assert_eq!(cmd(r#"{"cmd":"mode","pwm_ms":20.5}"#).unwrap_err()["error"], "pwm_ms must be 10..40");
         assert_eq!(cmd(r#"{"cmd":"mode","reset":"yes"}"#).unwrap_err()["error"], "reset must be true or false");
         assert_eq!(cmd(&"x".repeat(MAX_LINE + 1)).unwrap_err()["error"], "line too long");
     }

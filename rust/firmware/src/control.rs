@@ -60,6 +60,8 @@ pub struct State {
     pub max_lag_deg: f32,
     /// 8 個 PWM 錯開相位
     pub stagger: bool,
+    /// 左右兩組 PWM 錯開半個週期
+    pub interleave: bool,
     /// 同時轉動的關節上限
     pub max_moving: u8,
     /// 停用的關節：不輸出 PWM，舵機不出力
@@ -127,6 +129,7 @@ pub fn new_state(reset_reason: &'static str, store: Option<EspNvs<NvsDefault>>) 
         budget_dps: DEFAULT_BUDGET_DEG_PER_S,
         max_lag_deg: 0.0,
         stagger: false,
+        interleave: false,
         max_moving: JOINTS as u8,
         disabled: [false; JOINTS],
         store,
@@ -160,6 +163,7 @@ impl State {
         self.slew_dps = s.slew_dps;
         self.budget_dps = s.budget_dps;
         self.stagger = s.stagger;
+        self.interleave = s.interleave;
         self.max_moving = s.max_moving;
         self.disabled = s.disabled;
         self.autorun = s.autorun;
@@ -172,6 +176,7 @@ impl State {
         Settings {
             disabled: self.disabled,
             stagger: self.stagger,
+            interleave: self.interleave,
             max_moving: self.max_moving,
             slew_dps: self.slew_dps,
             budget_dps: self.budget_dps,
@@ -252,6 +257,7 @@ impl State {
             "budget": self.budget_dps,
             "max_lag_deg": (lag * 10.0).round() / 10.0,
             "stagger": self.stagger,
+            "interleave": self.interleave,
             "max_moving": self.max_moving,
             "disabled": (0..JOINTS).filter(|&j| self.disabled[j]).collect::<Vec<_>>(),
             "attached": self.attached,
@@ -323,7 +329,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset, autorun, clear_counts, autorun_steps, pwm_ms, autorun_gait } => {
+        Command::Mode { dry_run, speed, slew, budget, stagger, interleave, max_moving, disabled, reset, autorun, clear_counts, autorun_steps, pwm_ms, autorun_gait } => {
             if clear_counts {
                 // 寫 flash 會讓控制迴圈停頓，動作中不清
                 if s.sched.busy() {
@@ -371,6 +377,9 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             if let Some(v) = stagger {
                 s.stagger = v;
             }
+            if let Some(v) = interleave {
+                s.interleave = v;
+            }
             if let Some(v) = max_moving {
                 s.max_moving = v;
             }
@@ -384,6 +393,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
                 "slew": s.slew_dps,
                 "budget": s.budget_dps,
                 "stagger": s.stagger,
+                "interleave": s.interleave,
                 "max_moving": s.max_moving,
                 "disabled": (0..JOINTS).filter(|&j| s.disabled[j]).collect::<Vec<_>>(),
                 "autorun": s.autorun,
@@ -418,7 +428,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
         loop {
             let t0 = Instant::now();
             d_iter += 1;
-            let (pose, calib, dry, engaged, max_step, max_total, stagger, max_moving, disabled, pwm_ms) = {
+            let (pose, calib, dry, engaged, max_step, max_total, stagger, interleave, max_moving, disabled, pwm_ms) = {
                 let mut s = st.lock().unwrap();
                 let disabled = s.disabled;
                 let ready = s.dry_run || (0..JOINTS).all(|j| disabled[j] || servos.is_on(j));
@@ -436,6 +446,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
                     s.slew_dps * dt,
                     s.budget_dps * dt,
                     s.stagger,
+                    s.interleave,
                     s.max_moving as usize,
                     disabled,
                     s.pwm_ms,
@@ -444,7 +455,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
             if pwm_ms != servos.period_ms() && servos.set_period_ms(pwm_ms).is_err() {
                 st.lock().unwrap().errors += 1;
             }
-            servos.set_stagger(stagger);
+            servos.set_layout(stagger, interleave);
             // 舵機還沒出力時，輸出直接跟著目標，接上時從目標角度開始
             out = if engaged && !dry {
                 let mut nx = slew_budget(&out, &pose, max_step, max_total);

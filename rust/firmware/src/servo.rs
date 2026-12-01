@@ -37,6 +37,7 @@ pub struct Servos {
     /// 各通道脈衝的起點（LEDC hpoint，以 duty 刻度計）
     hpoint: [u32; JOINTS],
     stagger: bool,
+    interleave: bool,
     /// 實際 PWM 週期（µs）與設定值（ms）
     period_us: u32,
     period_ms: u8,
@@ -75,6 +76,7 @@ impl Servos {
             last_write: [None; JOINTS],
             hpoint: [0; JOINTS],
             stagger: false,
+            interleave: false,
             period_us: 20_000,
             period_ms: PWM_MS_DEFAULT,
             min_gap: MIN_WRITE_GAP,
@@ -98,19 +100,29 @@ impl Servos {
         for j in 0..JOINTS {
             self.last_duty[j] = u32::MAX;
         }
-        self.set_stagger(self.stagger);
+        self.set_layout(self.stagger, self.interleave);
         log::info!("servo: PWM 週期 {} ms（{} Hz，實際 {} µs）", ms, hz, self.period_us);
         Ok(())
     }
 
-    /// 錯開相位：第 j 個通道的脈衝延後 j 個間隔開始。
-    /// SG90 是在收到控制脈衝後驅動馬達，8 個脈衝同時開始時電流尖峰會疊在一起。
+    /// 脈衝排列。SG90 是在收到控制脈衝後驅動馬達，8 個脈衝同時開始時電流會疊在一起。
+    /// - interleave：左側 4 顆（index 0、2、4、6）在週期開頭、右側 4 顆（1、3、5、7）延後半個週期，
+    ///   同一時間只有一組收到脈衝（使用者觀察：電源只撐得住約 5 顆，docs/05 V19）。優先於 stagger
+    /// - stagger：第 j 個通道延後 j 個間隔，8 個錯開
     /// 實際寫入在下一次 write 時生效。
-    pub fn set_stagger(&mut self, on: bool) {
-        self.stagger = on;
+    pub fn set_layout(&mut self, stagger: bool, interleave: bool) {
+        self.stagger = stagger;
+        self.interleave = interleave;
         let step = STAGGER_US.min(self.period_us.saturating_sub(PULSE_MAX_US) / (JOINTS as u32 - 1));
         for j in 0..JOINTS {
-            self.hpoint[j] = if on { pulse_to_duty_at(j as u32 * step, self.max_duty, self.period_us) } else { 0 };
+            let offset_us = if interleave {
+                (j as u32 % 2) * self.period_us / 2
+            } else if stagger {
+                j as u32 * step
+            } else {
+                0
+            };
+            self.hpoint[j] = pulse_to_duty_at(offset_us, self.max_duty, self.period_us);
         }
     }
 

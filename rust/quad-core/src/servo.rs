@@ -9,7 +9,7 @@ pub const PULSE_MAX_US: f32 = 2500.0;
 /// 50 Hz 的 PWM 週期（µs），SG90 的標稱值
 pub const PERIOD_US: u32 = 20_000;
 /// mode 可設的 PWM 週期（ms）。20 以外是實驗用，沒有 SG90 在其他週期下的規格
-pub const PWM_MS_RANGE: (u8, u8) = (10, 30);
+pub const PWM_MS_RANGE: (u8, u8) = (10, 40);
 pub const PWM_MS_DEFAULT: u8 = 20;
 
 /// 每顆舵機的校正值。trim 加在指令角度上，結果再限制在 [min, max]。
