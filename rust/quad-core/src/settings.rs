@@ -1,8 +1,8 @@
 //! 存在 NVS 的執行設定：mode 指令設過的值，重開機後保留。
 //!
-//! 版本 3 編碼成 12 bytes：版本、停用遮罩、stagger、同時轉動上限、轉速上限（u16 LE）、總量上限（u16 LE）、
-//! 速度百分比、autorun、autorun 步數、PWM 週期（ms）。
-//! 版本 1（9 bytes）、版本 2（10 bytes，加 autorun）照樣讀，缺的欄位用預設值。
+//! 版本 4 編碼成 13 bytes：版本、停用遮罩、stagger、同時轉動上限、轉速上限（u16 LE）、總量上限（u16 LE）、
+//! 速度百分比、autorun、autorun 步數、PWM 週期（ms）、autorun 步態。
+//! 版本 1（9 bytes）、2（10 bytes，加 autorun）、3（12 bytes，加步數與 PWM 週期）照樣讀，缺的欄位用預設值。
 //! 版本不符或值超出範圍就當作沒有存過，用預設值。`dry_run` 不存：它是測試用的暫時狀態。
 
 use crate::motion::{MAX_STEPS, SPEED_MAX, SPEED_MIN};
@@ -10,10 +10,49 @@ use crate::servo::{PWM_MS_DEFAULT, PWM_MS_RANGE};
 use crate::protocol::{BUDGET_RANGE, SLEW_RANGE};
 use crate::JOINTS;
 
-pub const VERSION: u8 = 3;
-pub const LEN: usize = 12;
+pub const VERSION: u8 = 4;
+pub const LEN: usize = 13;
 const LEN_V1: usize = 9;
 const LEN_V2: usize = 10;
+const LEN_V3: usize = 12;
+
+/// autorun 每一輪用的步態
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutorunGait {
+    /// 逆運動學爬行 walk、walk_back：一個週期 4 秒，穩，慢
+    Walk,
+    /// 原廠振盪步態 forward、backward：一個週期 0.8 秒，快
+    Forward,
+}
+
+impl AutorunGait {
+    pub fn name(self) -> &'static str {
+        match self {
+            AutorunGait::Walk => "walk",
+            AutorunGait::Forward => "forward",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "walk" => Some(AutorunGait::Walk),
+            "forward" => Some(AutorunGait::Forward),
+            _ => None,
+        }
+    }
+
+    fn code(self) -> u8 {
+        self as u8
+    }
+
+    fn from_code(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(AutorunGait::Walk),
+            1 => Some(AutorunGait::Forward),
+            _ => None,
+        }
+    }
+}
 pub const AUTORUN_STEPS_DEFAULT: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +69,7 @@ pub struct Settings {
     pub autorun_steps: u8,
     /// PWM 週期（ms）
     pub pwm_ms: u8,
+    pub autorun_gait: AutorunGait,
 }
 
 impl Default for Settings {
@@ -44,6 +84,7 @@ impl Default for Settings {
             autorun: false,
             autorun_steps: AUTORUN_STEPS_DEFAULT,
             pwm_ms: PWM_MS_DEFAULT,
+            autorun_gait: AutorunGait::Walk,
         }
     }
 }
@@ -66,15 +107,18 @@ impl Settings {
             self.autorun as u8,
             self.autorun_steps,
             self.pwm_ms,
+            self.autorun_gait.code(),
         ]
     }
 
     /// 解不出來（長度、版本、範圍不對）就回傳 None
     pub fn decode(b: &[u8]) -> Option<Self> {
-        let (autorun, autorun_steps, pwm_ms) = match (b.first(), b.len()) {
-            (Some(1), LEN_V1) => (false, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT),
-            (Some(2), LEN_V2) if b[9] <= 1 => (b[9] == 1, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT),
-            (Some(&VERSION), LEN) if b[9] <= 1 => (b[9] == 1, b[10], b[11]),
+        let walk = AutorunGait::Walk;
+        let (autorun, autorun_steps, pwm_ms, autorun_gait) = match (b.first(), b.len()) {
+            (Some(1), LEN_V1) => (false, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT, walk),
+            (Some(2), LEN_V2) if b[9] <= 1 => (b[9] == 1, AUTORUN_STEPS_DEFAULT, PWM_MS_DEFAULT, walk),
+            (Some(3), LEN_V3) if b[9] <= 1 => (b[9] == 1, b[10], b[11], walk),
+            (Some(&VERSION), LEN) if b[9] <= 1 => (b[9] == 1, b[10], b[11], AutorunGait::from_code(b[12])?),
             _ => return None,
         };
         if b[2] > 1 {
@@ -94,7 +138,7 @@ impl Settings {
             && (SPEED_MIN..=SPEED_MAX).contains(&speed)
             && (1..=MAX_STEPS).contains(&autorun_steps)
             && (PWM_MS_RANGE.0..=PWM_MS_RANGE.1).contains(&pwm_ms);
-        ok.then_some(Self { disabled, stagger: b[2] == 1, max_moving, slew_dps: slew, budget_dps: budget, speed, autorun, autorun_steps, pwm_ms })
+        ok.then_some(Self { disabled, stagger: b[2] == 1, max_moving, slew_dps: slew, budget_dps: budget, speed, autorun, autorun_steps, pwm_ms, autorun_gait })
     }
 }
 
@@ -116,7 +160,13 @@ mod tests {
         s.autorun = true;
         s.autorun_steps = 10;
         s.pwm_ms = 25;
+        s.autorun_gait = AutorunGait::Forward;
         assert_eq!(Settings::decode(&s.encode()), Some(s));
+        // 版本 3：沒有步態欄位，用 walk
+        let mut v3 = s.encode();
+        v3[0] = 3;
+        let got = Settings::decode(&v3[..LEN_V3]).unwrap();
+        assert!(got.autorun_steps == 10 && got.pwm_ms == 25 && got.autorun_gait == AutorunGait::Walk);
         // 版本 1 的 blob：沒有 autorun 欄位，當成關閉
         let mut v1 = s.encode();
         v1[0] = 1;
@@ -133,7 +183,10 @@ mod tests {
     fn rejects_bad_blobs() {
         let good = Settings::default().encode();
         assert_eq!(Settings::decode(&good[..8]), None);
-        assert_eq!(Settings::decode(&good[..LEN_V2]), None, "版本 3 卻只有 10 bytes");
+        assert_eq!(Settings::decode(&good[..LEN_V3]), None, "版本 4 卻只有 12 bytes");
+        let mut b = good;
+        b[12] = 2;
+        assert_eq!(Settings::decode(&b), None, "步態代碼只有 0、1");
         let mut b = good;
         b[9] = 2;
         assert_eq!(Settings::decode(&b), None, "autorun 只能是 0 或 1");

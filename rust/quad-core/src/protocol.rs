@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::kinematics::LEGS;
 use crate::motion::{Action, MAX_STEPS, SPEED_MAX, SPEED_MIN};
 use crate::servo::PWM_MS_RANGE;
+use crate::settings::AutorunGait;
 use crate::JOINTS;
 
 /// 沒給 steps 時的預設值
@@ -46,6 +47,8 @@ pub enum Command {
         autorun_steps: Option<u8>,
         /// PWM 週期（ms）
         pwm_ms: Option<u8>,
+        /// autorun 步態：walk 或 forward
+        autorun_gait: Option<AutorunGait>,
     },
 }
 
@@ -72,6 +75,7 @@ struct Raw {
     clear_counts: Option<Value>,
     autorun_steps: Option<Value>,
     pwm_ms: Option<Value>,
+    autorun_gait: Option<Value>,
 }
 
 /// 一行解析的結果：請求的 id（回應要原樣帶回）與指令或錯誤回應
@@ -260,6 +264,10 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
                     _ => return Err(error(&format!("pwm_ms must be {lo}..{hi}"))),
                 },
             };
+            let autorun_gait = match &r.autorun_gait {
+                None => None,
+                Some(v) => Some(v.as_str().and_then(AutorunGait::from_name).ok_or_else(|| error("autorun_gait must be walk or forward"))?),
+            };
             Ok(Command::Mode {
                 dry_run: r.dry_run.as_ref().and_then(Value::as_bool),
                 speed,
@@ -273,6 +281,7 @@ fn to_command(r: &Raw) -> Result<Command, Value> {
                 clear_counts,
                 autorun_steps,
                 pwm_ms,
+                autorun_gait,
             })
         }
         _ => Err(error("unknown cmd")),
@@ -301,11 +310,11 @@ mod tests {
             Ok(Command::Action { action: Action::Hello, steps: DEFAULT_STEPS })
         );
         assert_eq!(cmd(r#"{"cmd":"servo","index":7,"deg":200}"#), Ok(Command::Servo { index: 7, deg: 180 }));
-        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None }));
-        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","dry_run":true}"#), Ok(Command::Mode { dry_run: Some(true), speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None }));
+        assert_eq!(cmd(r#"{"cmd":"mode","speed":0.5}"#), Ok(Command::Mode { dry_run: None, speed: Some(0.5), slew: None, budget: None, stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None }));
         assert_eq!(
             cmd(r#"{"cmd":"mode","slew":120,"budget":400}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: Some(120.0), budget: Some(400.0), stagger: None, max_moving: None, disabled: None, reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
         );
         assert_eq!(cmd(r#"{"cmd":"auth","token":"abc"}"#), Ok(Command::Auth { token: "abc".into() }));
         assert_eq!(cmd(r#"{"cmd":"stance"}"#), Ok(Command::Stance { z: -55.0, fwd: [0.0; 4] }));
@@ -344,11 +353,11 @@ mod tests {
         mask[4] = true;
         assert_eq!(
             cmd(r#"{"cmd":"mode","stagger":true,"max_moving":3,"disabled":[4]}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: Some(true), max_moving: Some(3), disabled: Some(mask), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: Some(true), max_moving: Some(3), disabled: Some(mask), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
         );
         assert_eq!(
             cmd(r#"{"cmd":"mode","disabled":[]}"#),
-            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: Some([false; JOINTS]), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None })
+            Ok(Command::Mode { dry_run: None, speed: None, slew: None, budget: None, stagger: None, max_moving: None, disabled: Some([false; JOINTS]), reset: false, autorun: None, clear_counts: false, autorun_steps: None, pwm_ms: None, autorun_gait: None })
         );
         assert_eq!(cmd(r#"{"cmd":"mode","max_moving":0}"#).unwrap_err()["error"], "max_moving must be 1..8");
         assert_eq!(cmd(r#"{"cmd":"mode","disabled":[8]}"#).unwrap_err()["error"], "disabled must be an array of index 0..7");
@@ -360,6 +369,8 @@ mod tests {
         assert!(matches!(cmd(r#"{"cmd":"mode","autorun_steps":10,"pwm_ms":25}"#), Ok(Command::Mode { autorun_steps: Some(10), pwm_ms: Some(25), .. })));
         assert_eq!(cmd(r#"{"cmd":"mode","autorun_steps":11}"#).unwrap_err()["error"], "autorun_steps must be 1..10");
         assert_eq!(cmd(r#"{"cmd":"mode","pwm_ms":5}"#).unwrap_err()["error"], "pwm_ms must be 10..30");
+        assert!(matches!(cmd(r#"{"cmd":"mode","autorun_gait":"forward"}"#), Ok(Command::Mode { autorun_gait: Some(AutorunGait::Forward), .. })));
+        assert_eq!(cmd(r#"{"cmd":"mode","autorun_gait":"run"}"#).unwrap_err()["error"], "autorun_gait must be walk or forward");
         assert_eq!(cmd(r#"{"cmd":"mode","pwm_ms":20.5}"#).unwrap_err()["error"], "pwm_ms must be 10..30");
         assert_eq!(cmd(r#"{"cmd":"mode","reset":"yes"}"#).unwrap_err()["error"], "reset must be true or false");
         assert_eq!(cmd(&"x".repeat(MAX_LINE + 1)).unwrap_err()["error"], "line too long");

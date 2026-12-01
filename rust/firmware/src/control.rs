@@ -16,7 +16,7 @@ use quad_core::{
     protocol::{error, parse_line, with_id, Command},
     kinematics,
     servo::Calibration,
-    settings::{self, Settings},
+    settings::{self, AutorunGait, Settings},
     Pose, HOME, JOINTS,
 };
 use serde_json::{json, Value};
@@ -80,6 +80,8 @@ pub struct State {
     pub autorun_steps: u8,
     /// PWM 週期（ms，存 NVS）
     pub pwm_ms: u8,
+    /// autorun 步態（存 NVS）
+    pub autorun_gait: AutorunGait,
     /// NVS 累計的開機與 brownout 重開次數（含這次）
     pub boot_count: u32,
     pub brownout_count: u32,
@@ -135,6 +137,7 @@ pub fn new_state(reset_reason: &'static str, store: Option<EspNvs<NvsDefault>>) 
         autorun_rounds: 0,
         autorun_steps: settings::AUTORUN_STEPS_DEFAULT,
         pwm_ms: quad_core::servo::PWM_MS_DEFAULT,
+        autorun_gait: AutorunGait::Walk,
         boot_count: boots,
         brownout_count: brownouts,
     };
@@ -162,6 +165,7 @@ impl State {
         self.autorun = s.autorun;
         self.autorun_steps = s.autorun_steps;
         self.pwm_ms = s.pwm_ms;
+        self.autorun_gait = s.autorun_gait;
     }
 
     fn current(&self) -> Settings {
@@ -175,6 +179,7 @@ impl State {
             autorun: self.autorun,
             autorun_steps: self.autorun_steps,
             pwm_ms: self.pwm_ms,
+            autorun_gait: self.autorun_gait,
         }
     }
 
@@ -188,7 +193,11 @@ impl State {
             return;
         }
         let n = self.autorun_steps;
-        if self.sched.enqueue(Action::Walk, n).is_ok() && self.sched.enqueue(Action::WalkBack, n).is_ok() {
+        let (go, back) = match self.autorun_gait {
+            AutorunGait::Walk => (Action::Walk, Action::WalkBack),
+            AutorunGait::Forward => (Action::Forward, Action::Backward),
+        };
+        if self.sched.enqueue(go, n).is_ok() && self.sched.enqueue(back, n).is_ok() {
             self.engaged = true;
             self.autorun_rounds += 1;
         }
@@ -255,6 +264,7 @@ impl State {
             "autorun_rounds": self.autorun_rounds,
             "autorun_steps": self.autorun_steps,
             "pwm_ms": self.pwm_ms,
+            "autorun_gait": self.autorun_gait.name(),
             "boot_count": self.boot_count,
             "brownout_count": self.brownout_count,
         });
@@ -313,7 +323,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset, autorun, clear_counts, autorun_steps, pwm_ms } => {
+        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset, autorun, clear_counts, autorun_steps, pwm_ms, autorun_gait } => {
             if clear_counts {
                 // 寫 flash 會讓控制迴圈停頓，動作中不清
                 if s.sched.busy() {
@@ -339,6 +349,9 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             if let Some(ms) = pwm_ms {
                 s.pwm_ms = ms;
+            }
+            if let Some(g) = autorun_gait {
+                s.autorun_gait = g;
             }
             if let Some(d) = dry_run {
                 if s.sched.busy() && d != s.dry_run {
@@ -376,6 +389,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
                 "autorun": s.autorun,
                 "autorun_steps": s.autorun_steps,
                 "pwm_ms": s.pwm_ms,
+                "autorun_gait": s.autorun_gait.name(),
                 "persist": s.mark_persist(),
             })
         }

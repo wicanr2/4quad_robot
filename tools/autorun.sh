@@ -11,23 +11,31 @@ set -euo pipefail
 
 usage() {
   cat <<'HELP'
-tools/autorun.sh：控制四足機器人的開機自動來回（autorun，韌體 0.11.0 起）
+tools/autorun.sh：控制四足機器人的開機自動來回（autorun，韌體 0.12.0 起）
 
 autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一顆），接著不斷重複：
-往前爬 N 個週期、往後爬 N 個週期。設定存在板子的 NVS，brownout 重開後會自己接著跑，
+往前 N 個週期、往後 N 個週期。設定存在板子的 NVS，brownout 重開後會自己接著跑，
 不接電腦也會跑。開發板的 USB 要接電腦，這個腳本才能下指令。
+
+想要快：tools/autorun.sh --fast --minutes 0（原廠快速步態，一直跑到 Ctrl-C）
 
 用法：tools/autorun.sh [選項]
 
 選項：
+  --fast           快速組合：--gait forward --steps 10 --speed 1 --slew 240 --max-moving 8 --pwm-ms 20。
+                   另外給的參數優先，例如 --fast --steps 5（韌體 0.12.0 起）
+  --gait G         步態，預設 walk：
+                     walk     逆運動學爬行，一個週期 4 秒，一次抬一隻腳，穩但慢（約 0.5 cm/秒）
+                     forward  原廠 forward、backward，一個週期 0.8 秒，快；四隻腳同時擺動，比較耗電
   --minutes M      跑 M 分鐘後自動關掉 autorun。預設 10。0 表示一直跑到按 Ctrl-C
-  --steps N        每一輪往前、往後各走幾個週期，1 到 10。預設 3
-                   一個週期 4 秒，四隻腳各跨一步，機身前進約 2 cm
+  --steps N        每一輪往前、往後各走幾個週期，1 到 10。預設 3（--fast 時 10）
+                   walk 一個週期 4 秒、機身前進約 2 cm；forward 一個週期 0.8 秒
   --pwm-ms P       舵機 PWM 週期，10 到 30 ms。預設 20（50 Hz，SG90 的標稱值）
                    其他值是實驗用。推測週期越長，舵機每秒被驅動的次數越少，力氣與耗電都變小，尚未量測
   --speed S        動作速度倍率，0.25 到 1。預設 1。0.5 表示每一步花兩倍時間
-  --slew D         每顆舵機的轉速上限，30 到 600 度/秒。預設 240
-  --max-moving K   同一時間最多幾顆舵機在轉，1 到 8。預設 8
+  --slew D         每顆舵機的轉速上限，30 到 600 度/秒。預設 240。
+                   低於 120 時步態跟不上設計的角度，會明顯變慢、變形
+  --max-moving K   同一時間最多幾顆舵機在轉，1 到 8。預設 8。少於 8 也會讓步態變慢
   --disabled LIST  停用的舵機 index，逗號分隔，例如 6,7（停用的腳不出力）。
                    none 表示全部啟用；不給就沿用板子上原本的設定
                    index：0 左前水平、1 右前水平、2 左前抬腿、3 右前抬腿、
@@ -38,6 +46,10 @@ autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一�
   -h, --help       顯示這份說明
 
 範例：
+  tools/autorun.sh --fast --minutes 0
+      最快：原廠快速步態，往前、往後各 10 個週期輪流，一直跑到按 Ctrl-C
+  tools/autorun.sh --fast --keep
+      最快，設好就結束腳本，autorun 留著跑；之後拔掉 USB 也會跑
   tools/autorun.sh --status
       看目前設定與開機、brownout 累計次數
   tools/autorun.sh
@@ -60,6 +72,7 @@ autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一�
 注意：
   - 步數、PWM 週期等設定存在板子的 NVS；用 rust/flash.sh 燒錄韌體會把 NVS 清掉，回到預設、autorun 關閉。
   - 擴充板要接 5V 3A 以上的電源，否則接上舵機時就會 brownout 重開（docs/05 V19）。
+    動作越快、越多顆同時轉，需要的電流越大；電源不夠時快速步態只會重開得更頻繁。
   - 不要同時開兩個這個腳本，序列埠同時間只能給一個程式用。
 HELP
 }

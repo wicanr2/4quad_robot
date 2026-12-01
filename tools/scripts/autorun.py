@@ -1,9 +1,12 @@
 """控制四足機器人的開機自動來回（autorun，韌體 0.11.0 起）。由 tools/autorun.sh 在容器內執行。
 
-autorun：開機 3 秒後逐顆接上舵機，重複 walk N 個週期、walk_back N 個週期；設定存 NVS，brownout 重開後自動接著跑。
+autorun：開機 3 秒後逐顆接上舵機，重複往前 N 個週期、往後 N 個週期；設定存 NVS，brownout 重開後自動接著跑。
+步態 walk（爬行，週期 4 秒）或 forward（原廠 forward、backward，週期 0.8 秒，韌體 0.12.0 起）。
 
 用法: autorun.py <序列埠> [選項]
   --minutes M      跑 M 分鐘後關掉 autorun（預設 10）；0 表示一直跑到按 Ctrl-C
+  --gait G         walk 或 forward（預設 walk）
+  --fast           快速組合：forward、10 個週期、速度 1、轉速 240、8 顆、PWM 20 ms；另外給的參數優先
   --steps N        每一輪往前、往後各幾個週期，1 到 10（預設 3）
   --pwm-ms P       PWM 週期 10 到 30 ms（預設 20，SG90 標稱值；其他值是實驗用）
   --speed S        動作速度倍率 0.25 到 1（預設 1）
@@ -27,17 +30,26 @@ import serial
 p = argparse.ArgumentParser()
 p.add_argument("port")
 p.add_argument("--minutes", type=float, default=10)
-p.add_argument("--steps", type=int, default=3)
-p.add_argument("--pwm-ms", type=int, default=20)
-p.add_argument("--speed", type=float, default=1.0)
-p.add_argument("--slew", type=float, default=240)
-p.add_argument("--max-moving", type=int, default=8)
+p.add_argument("--gait", choices=["walk", "forward"])
+p.add_argument("--fast", action="store_true")
+p.add_argument("--steps", type=int)
+p.add_argument("--pwm-ms", type=int)
+p.add_argument("--speed", type=float)
+p.add_argument("--slew", type=float)
+p.add_argument("--max-moving", type=int)
 p.add_argument("--disabled")
 p.add_argument("--keep", action="store_true")
 p.add_argument("--off", action="store_true")
 p.add_argument("--status", action="store_true")
 p.add_argument("--log")
 a = p.parse_args()
+# 沒給的參數用預設值；--fast 換成快速組合
+defaults = {"gait": "walk", "steps": 3, "pwm_ms": 20, "speed": 1.0, "slew": 240.0, "max_moving": 8}
+if a.fast:
+    defaults.update(gait="forward", steps=10)
+for k, v in defaults.items():
+    if getattr(a, k) is None:
+        setattr(a, k, v)
 
 if not 1 <= a.steps <= 10 or not 10 <= a.pwm_ms <= 30:
     sys.exit("--steps 要 1 到 10，--pwm-ms 要 10 到 30")
@@ -102,15 +114,15 @@ t_start = time.time()
 base = None
 done_total, last_done, last_up = 0, 0, 0
 
-FIELDS = ("autorun", "autorun_steps", "pwm_ms", "speed", "slew", "max_moving", "attached", "current",
+FIELDS = ("autorun", "autorun_gait", "autorun_steps", "pwm_ms", "speed", "slew", "max_moving", "attached", "current",
           "uptime_ms", "boot_count", "brownout_count", "reset_reason", "fw")
 
 try:
     st0 = status()
     if st0 is None:
         sys.exit("讀不到狀態，確認板子有電、序列埠正確")
-    if "pwm_ms" not in st0:
-        sys.exit("韌體 %s 沒有 pwm_ms，要 0.11.0 以上" % st0.get("fw"))
+    if "autorun_gait" not in st0:
+        sys.exit("韌體 %s 沒有 autorun_gait，要 0.12.0 以上" % st0.get("fw"))
     if a.status:
         print(json.dumps({k: st0.get(k) for k in FIELDS}, ensure_ascii=False))
         sys.exit(0)
@@ -119,15 +131,17 @@ try:
         print("autorun 已關閉" if st else "30 次內沒有關掉，再試一次")
         sys.exit(0 if st else 1)
 
-    mode = {"cmd": "mode", "dry_run": False, "autorun": True, "autorun_steps": a.steps, "pwm_ms": a.pwm_ms,
-            "speed": a.speed, "slew": a.slew, "max_moving": a.max_moving}
+    mode = {"cmd": "mode", "dry_run": False, "autorun": True, "autorun_gait": a.gait, "autorun_steps": a.steps,
+            "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew, "max_moving": a.max_moving}
     if a.disabled is not None:
         mode["disabled"] = [] if a.disabled == "none" else [int(x) for x in a.disabled.split(",") if x.strip()]
     r = req(mode)
     if not r or not r.get("ok"):
         sys.exit("設定被拒絕：%s" % r)
-    print("autorun 開啟：每輪往前、往後各 %d 個週期，PWM %d ms，速度 %.2f，轉速上限 %.0f 度/秒，同時最多 %d 顆，停用 %s"
-          % (a.steps, a.pwm_ms, a.speed, a.slew, a.max_moving, r.get("disabled")), flush=True)
+    print("autorun 開啟：步態 %s，每輪往前、往後各 %d 個週期，PWM %d ms，速度 %.2f，轉速上限 %.0f 度/秒，同時最多 %d 顆，停用 %s"
+          % (a.gait, a.steps, a.pwm_ms, a.speed, a.slew, a.max_moving, r.get("disabled")), flush=True)
+    if a.slew < 120 or a.max_moving < 8:
+        print("提醒：轉速上限低於 120 或同時轉動少於 8 顆時，步態跟不上設計的角度，會明顯變慢、變形", flush=True)
     # 等設定寫進 NVS（韌體在寫入前不會開始，避免第一輪中途重開就沒存到）
     for _ in range(40):
         st = status()
@@ -171,7 +185,7 @@ if base is None:
 # 關掉時沒有再重開，就用最後讀到的 done；重開過則上一段已計入
 total = done_total + (end["done"] if end["uptime_ms"] >= last_up else last_done)
 boots0, bo0 = base["boot_count"], base["brownout_count"]
-summary = {"minutes": round(minutes, 2), "disabled": end.get("disabled"), "steps": a.steps, "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew,
+summary = {"minutes": round(minutes, 2), "gait": a.gait, "disabled": end.get("disabled"), "steps": a.steps, "pwm_ms": a.pwm_ms, "speed": a.speed, "slew": a.slew,
            "max_moving": a.max_moving, "actions_done": total, "boots": end["boot_count"] - boots0,
            "brownouts": end["brownout_count"] - bo0}
 summary["brownouts_per_min"] = round(summary["brownouts"] / minutes, 2) if minutes > 0 else None
