@@ -12,7 +12,7 @@ use esp_idf_svc::{
     sys,
 };
 use quad_core::{
-    motion::{limit_moving, slew_budget, EnqueueError, Scheduler},
+    motion::{limit_moving, slew_budget, Action, EnqueueError, Scheduler},
     protocol::{error, parse_line, with_id, Command},
     kinematics,
     servo::Calibration,
@@ -36,6 +36,13 @@ pub const DEFAULT_BUDGET_DEG_PER_S: f32 = 4000.0;
 /// 設定存在 NVS 的 namespace 與 key
 pub const NVS_NAMESPACE: &str = "quad";
 const NVS_KEY: &str = "mode";
+/// 開機次數與 brownout 重開次數，開機時累加，`mode` 的 `clear_counts` 清零
+const NVS_BOOTS: &str = "boots";
+const NVS_BROWNOUTS: &str = "brownouts";
+/// autorun：開機後等這麼久才開始，讓電源穩定、也留時間送 `mode` 關掉它
+const AUTORUN_DELAY_MS: u64 = 3000;
+/// autorun 一輪：walk 與 walk_back 各幾個週期
+const AUTORUN_STEPS: u8 = 3;
 
 pub struct State {
     pub sched: Scheduler,
@@ -64,6 +71,15 @@ pub struct State {
     pub saved: Settings,
     /// 設定改了、還沒寫進 NVS。控制迴圈在排程器閒置時才寫：寫 flash 會讓控制迴圈停約 22 ms（docs/05）
     pub persist_pending: bool,
+    /// 開機後自動來回（存 NVS）
+    pub autorun: bool,
+    /// 收到 stop 後暫停 autorun，到下次開機或 `mode` 重新設 autorun 為止
+    pub autorun_paused: bool,
+    /// 這次開機排了幾輪 autorun
+    pub autorun_rounds: u32,
+    /// NVS 累計的開機與 brownout 重開次數（含這次）
+    pub boot_count: u32,
+    pub brownout_count: u32,
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -79,6 +95,19 @@ pub fn new_state(reset_reason: &'static str, store: Option<EspNvs<NvsDefault>>) 
         None => log::info!("settings: 沒有存過，用預設值"),
     }
     let saved = loaded.unwrap_or_default();
+    // 開機次數與 brownout 次數：開機時寫一次 NVS，這時舵機還沒接上，控制迴圈也還沒開始
+    let (mut boots, mut brownouts) = (0, 0);
+    if let Some(nvs) = store.as_ref() {
+        boots = nvs.get_u32(NVS_BOOTS).ok().flatten().unwrap_or(0).saturating_add(1);
+        brownouts = nvs.get_u32(NVS_BROWNOUTS).ok().flatten().unwrap_or(0);
+        if reset_reason == "brownout" {
+            brownouts = brownouts.saturating_add(1);
+        }
+        if nvs.set_u32(NVS_BOOTS, boots).is_err() || nvs.set_u32(NVS_BROWNOUTS, brownouts).is_err() {
+            log::warn!("settings: 開機計數寫不進 NVS");
+        }
+        log::info!("settings: 第 {boots} 次開機，累計 brownout {brownouts} 次");
+    }
     let mut st = State {
         sched: Scheduler::new(),
         calib: Calibration::default(),
@@ -98,6 +127,11 @@ pub fn new_state(reset_reason: &'static str, store: Option<EspNvs<NvsDefault>>) 
         store,
         saved,
         persist_pending: false,
+        autorun: false,
+        autorun_paused: false,
+        autorun_rounds: 0,
+        boot_count: boots,
+        brownout_count: brownouts,
     };
     st.apply(&saved);
     Arc::new(Mutex::new(st))
@@ -120,6 +154,7 @@ impl State {
         self.stagger = s.stagger;
         self.max_moving = s.max_moving;
         self.disabled = s.disabled;
+        self.autorun = s.autorun;
     }
 
     fn current(&self) -> Settings {
@@ -130,6 +165,22 @@ impl State {
             slew_dps: self.slew_dps,
             budget_dps: self.budget_dps,
             speed: self.sched.speed(),
+            autorun: self.autorun,
+        }
+    }
+
+    /// 控制迴圈每格呼叫：autorun 開著、開機已過延遲、排程器閒置時，排一輪 walk、walk_back
+    fn autorun_if_idle(&mut self) {
+        // 有待存的設定先讓 persist_if_idle 在閒置時寫完，例如剛設的 autorun 本身，否則第一輪中途重開就沒存到
+        if !self.autorun || self.autorun_paused || self.persist_pending || now_ms() < AUTORUN_DELAY_MS {
+            return;
+        }
+        if self.sched.busy() || !self.sched.queued().is_empty() {
+            return;
+        }
+        if self.sched.enqueue(Action::Walk, AUTORUN_STEPS).is_ok() && self.sched.enqueue(Action::WalkBack, AUTORUN_STEPS).is_ok() {
+            self.engaged = true;
+            self.autorun_rounds += 1;
         }
     }
 
@@ -189,6 +240,11 @@ impl State {
             "free_heap": unsafe { sys::esp_get_free_heap_size() },
             "max_loop_us": self.max_loop_us,
             "persist_pending": self.persist_pending,
+            "autorun": self.autorun,
+            "autorun_paused": self.autorun_paused,
+            "autorun_rounds": self.autorun_rounds,
+            "boot_count": self.boot_count,
+            "brownout_count": self.brownout_count,
         });
         if let Some(ip) = &self.ip {
             v["ip"] = json!(ip);
@@ -215,8 +271,11 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
         },
         Command::Stop => {
             let (stopped, dropped) = s.sched.stop(now_ms());
+            // autorun 開著時，stop 暫停它到下次開機，否則下一格又會排新的一輪
+            s.autorun_paused = s.autorun;
             json!({
                 "ok": true,
+                "autorun_paused": s.autorun_paused,
                 "stopping": stopped.map(|a| a.name()),
                 "dropped": dropped.iter().map(|a| a.name()).collect::<Vec<_>>(),
             })
@@ -242,9 +301,26 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
             }
             Err(_) => error("busy"),
         },
-        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset } => {
+        Command::Mode { dry_run, speed, slew, budget, stagger, max_moving, disabled, reset, autorun, clear_counts } => {
+            if clear_counts {
+                // 寫 flash 會讓控制迴圈停頓，動作中不清
+                if s.sched.busy() {
+                    return error("busy");
+                }
+                if let Some(nvs) = s.store.as_ref() {
+                    if nvs.set_u32(NVS_BOOTS, 0).is_err() || nvs.set_u32(NVS_BROWNOUTS, 0).is_err() {
+                        s.errors += 1;
+                    }
+                }
+                s.boot_count = 0;
+                s.brownout_count = 0;
+            }
             if reset {
                 s.apply(&Settings::default());
+            }
+            if let Some(a) = autorun {
+                s.autorun = a;
+                s.autorun_paused = false;
             }
             if let Some(d) = dry_run {
                 if s.sched.busy() && d != s.dry_run {
@@ -279,6 +355,7 @@ pub fn handle(st: &Shared, cmd: Command) -> Value {
                 "stagger": s.stagger,
                 "max_moving": s.max_moving,
                 "disabled": (0..JOINTS).filter(|&j| s.disabled[j]).collect::<Vec<_>>(),
+                "autorun": s.autorun,
                 "persist": s.mark_persist(),
             })
         }
@@ -312,6 +389,7 @@ pub fn spawn(st: Shared, mut servos: Servos) -> Result<()> {
                 let disabled = s.disabled;
                 let ready = s.dry_run || (0..JOINTS).all(|j| disabled[j] || servos.is_on(j));
                 // 舵機還沒全部接上前不推進排程，動作等全部接上才開始
+                s.autorun_if_idle();
                 let target = if ready || !s.engaged { s.sched.tick(now_ms()) } else { s.sched.pose() };
                 s.persist_if_idle();
                 s.attached = servos.attached();
