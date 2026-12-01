@@ -44,10 +44,12 @@ pub enum Action {
     /// 逆運動學爬行步態
     Walk,
     WalkBack,
+    /// 站好不動，每步 4 秒
+    Hold,
 }
 
 impl Action {
-    pub const ALL: [Action; 16] = [
+    pub const ALL: [Action; 17] = [
         Action::Forward,
         Action::Backward,
         Action::TurnLeft,
@@ -64,6 +66,7 @@ impl Action {
         Action::Home,
         Action::Walk,
         Action::WalkBack,
+        Action::Hold,
     ];
 
     pub fn name(self) -> &'static str {
@@ -84,6 +87,7 @@ impl Action {
             Action::Home => "home",
             Action::Walk => "walk",
             Action::WalkBack => "walk_back",
+            Action::Hold => "hold",
         }
     }
 
@@ -114,6 +118,7 @@ impl Action {
             Action::Home => Program::Frames(gait::HOME_FRAMES),
             Action::Walk => Program::Creep(gait::WALK),
             Action::WalkBack => Program::Creep(gait::WALK_BACK),
+            Action::Hold => Program::Osc(gait::HOLD),
         }
     }
 }
@@ -600,6 +605,21 @@ mod tests {
         }
         assert!(max_step <= 4.8, "max step {max_step}");
         assert_eq!(s.done(), 2);
+    }
+
+    #[test]
+    fn hold_stays_home_for_steps() {
+        let mut s = Scheduler::new();
+        s.enqueue(Action::Hold, 3).unwrap();
+        let mut t = 0;
+        while t <= BLEND_MS as u64 + 3 * 4000 - 20 {
+            assert_eq!(s.tick(t), HOME, "t={t}");
+            t += 20;
+        }
+        assert!(s.busy());
+        s.tick(BLEND_MS as u64 + 3 * 4000 + 20);
+        assert!(!s.busy());
+        assert_eq!(s.done(), 1);
     }
 
     #[test]

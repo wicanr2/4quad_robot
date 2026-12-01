@@ -5,7 +5,7 @@
   actions           16 個動作各跑 1 步：做完、不 brownout、耗時在理論值到理論值 +0.8 秒
   stop [次數]       跳舞途中送 stop：立刻回應、0.8 秒內回到閒置
   persist           mode 設定寫進 NVS，RTS 重置後仍在；動作中改設定要等動作結束才寫；reset 後回到預設
-  soak <分鐘> [JSON]  連續輪流跑步態（JSON 是額外的 mode 欄位，例如 '{"stagger":true}'）：無 brownout、errors 0、heap 不持續下降、每 10 秒 diag 的單格迴圈 ≤ 5 ms
+  soak <分鐘> [JSON]  連續輪流跑步態（JSON 是額外的 mode 欄位，例如 '{"stagger":true}'）：無 brownout、errors 0、heap 不持續下降、控制迴圈不漏格
   speed             速度 0.5、0.25 時 forward、hello、walk 的耗時等於理論值除以速度
   stops             forward、turn_left、push_up、hello、scared、walk、walk_back 途中各 stop 3 次
   queue             佇列順序、上限 4、stop 清掉佇列
@@ -156,15 +156,19 @@ def wait_saved(limit=3.0):
     return False
 
 
-def diag_max_iter(since):
-    """韌體每 10 秒印的 diag 行裡，since 之後各窗格的 max_iter_us。
+def diag_windows(since):
+    """韌體每 10 秒印的 diag 行裡，since 之後各窗格的（迭代數, max_iter_us）。
     略過開機後 15 秒內的窗格：Wi-Fi 初始化會讓那一窗格到 90 ms，當時舵機還沒接上（docs/02「設定保存」）"""
     out = []
     for t, l in logs:
-        m = re.search(r"\((\d+)\) [^ ]+: diag iters=\d+ max_iter_us=(\d+)", l)
+        m = re.search(r"\((\d+)\) [^ ]+: diag iters=(\d+) max_iter_us=(\d+)", l)
         if m and t >= since and int(m.group(1)) >= 15000:
-            out.append(int(m.group(2)))
+            out.append((int(m.group(2)), int(m.group(3))))
     return out
+
+
+def diag_max_iter(since):
+    return [us for _, us in diag_windows(since)]
 
 
 def reset_board():
@@ -323,15 +327,19 @@ elif ITEM == "soak":
             w = diag_max_iter(t_start)
             print("  %6.0f 秒 已跑 %d 個動作，free_heap %d，diag 最長單格 %s us，errors %d" % (now(), i, st["free_heap"], max(w) if w else "-", st["errors"]), flush=True)
     pump(10.5)  # 收最後一個 diag 窗格
-    loops = diag_max_iter(t_start)
+    windows = diag_windows(t_start)
+    loops = [us for _, us in windows]
     st = status()
     q = max(1, len(heaps) // 4)
     first, last = sum(heaps[:q]) / q, sum(heaps[-q:]) / q
     summary = {"minutes": minutes, "extra": extra, "actions": i, "results": counts, "per_action": per_action, "errors": st["errors"],
                "heap_first_quarter": round(first), "heap_last_quarter": round(last), "diag_windows": len(loops), "max_iter_us": max(loops) if loops else None,
+               "min_iters": min(n for n, _ in windows) if windows else None,
                "bad": bad[:60]}
-    # 沒有資料的維度不能算通過：heap 樣本至少 8 筆、diag 窗格至少 3 個
-    ok = not bad and st["errors"] == 0 and len(heaps) >= 8 and last >= first - 2048 and len(loops) >= 3 and max(loops) <= 5000
+    # 沒有資料的維度不能算通過：heap 樣本至少 8 筆、diag 窗格至少 3 個。
+    # 迴圈不漏格：控制週期 20 ms，10 秒窗格應有 500 次迭代，最長單格小於一個週期
+    no_overrun = len(windows) >= 3 and min(n for n, _ in windows) >= 495 and max(loops) < 20000
+    ok = not bad and st["errors"] == 0 and len(heaps) >= 8 and last >= first - 2048 and no_overrun
     summary["heap_samples"] = len(heaps)
     result(ok, summary)
 

@@ -24,7 +24,7 @@
 | `{"cmd":"mode","dry_run":true,"speed":0.5,"slew":240,"budget":4000}` | 欄位都可省略。`dry_run`：乾跑模式，照常排隊與計時，不驅動舵機。`speed`：動作速度倍率 0.25 到 1。`slew`：每顆舵機轉速上限，30 到 600 度/秒。`budget`：8 顆轉速總和上限，60 到 4000 度/秒。另有 `stagger`、`max_moving`、`disabled`（見 docs/02「尖峰電流對策」）與 `reset`（回到預設值）。除了 `dry_run` 以外都只有 Rust 版支援 |
 | mode 的保存（Rust 版 0.9.1 起） | `dry_run` 以外的設定存進 NVS，重開機後保留。回應的 `persist` 為 `pending`（排程器閒置時寫入）、`unchanged` 或 `unavailable`；`status` 的 `persist_pending` 變回 false 表示已寫入 |
 
-動作名稱只收白名單：`walk`、`walk_back`（逆運動學爬行步態，Rust 版 0.8.0 起，見 docs/04）、`forward`、`backward`、`turn_left`、`turn_right`、`dance`、`front_back`、`moonwalk`、`up_down`、`push_up`、`wave_hand`、`hide`、`hello`、`scared`、`home`。其他名稱回 `unknown action` 並附上可用清單。原廠的 `omni_walk` 有單位混用的疑似錯誤（docs/01），沒有收錄。暫時版的動作沿用原廠 `quad.py`，`hello`、`scared`、`home` 不能中途停；Rust 版任何動作都能在下一格（20 ms）停下。
+動作名稱只收白名單：`walk`、`walk_back`（逆運動學爬行步態，Rust 版 0.8.0 起，見 docs/04）、`hold`（站好不動，每步 4 秒，Rust 版 0.9.2 起）、`forward`、`backward`、`turn_left`、`turn_right`、`dance`、`front_back`、`moonwalk`、`up_down`、`push_up`、`wave_hand`、`hide`、`hello`、`scared`、`home`。其他名稱回 `unknown action` 並附上可用清單。原廠的 `omni_walk` 有單位混用的疑似錯誤（docs/01），沒有收錄。暫時版的動作沿用原廠 `quad.py`，`hello`、`scared`、`home` 不能中途停；Rust 版任何動作都能在下一格（20 ms）停下。
 
 ## quad_control 工具
 
