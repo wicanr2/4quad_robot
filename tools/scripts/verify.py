@@ -11,6 +11,8 @@
   queue             佇列順序、上限 4、stop 清掉佇列
   reboot            walk 途中重置晶片：設定保留、開機不自行出力、之後能正常動作
   rest [分鐘]       重置晶片讓舵機不出力、降溫；期間每分鐘確認沒有自己重開或接上舵機
+  shuttle <分鐘> [輪數上限] [JSON]  walk 3 個週期、walk_back 3 個週期為一輪，來回跑到時間或輪數上限；
+                    判定同 soak。walk 與 walk_back 對稱時機身應停在原地附近，位置要人看
 每一項最後印一行 `RESULT <項目> PASS|FAIL|INVALID <摘要 JSON>`。INVALID 表示前提沒成立（舵機沒接上、乾跑），結果不能用。
 環境變數 VERIFY_LOG 指定檔案時，送出與收到的每一行都附時間戳追加進去。
 驗證期間停用 index 4（docs/01，耗電異常）。"""
@@ -43,6 +45,14 @@ EXPECTED_MS = {
 SETUP = {"cmd": "mode", "dry_run": False, "disabled": [4], "speed": 1.0, "stagger": False, "max_moving": 8, "slew": 240, "budget": 4000}
 
 
+def _io(fn, *a):
+    """序列埠讀寫；USB 斷線時把這一項記為 INVALID，不當成實驗結果"""
+    try:
+        return fn(*a)
+    except serial.SerialException as e:
+        invalid("序列埠中斷：%s" % e)
+
+
 def now():
     return time.time() - T0
 
@@ -51,7 +61,7 @@ def pump(wait):
     end = time.time() + wait
     buf = b""
     while time.time() < end:
-        buf += s.read(4096)
+        buf += _io(s.read, 4096)
     out = []
     for line in buf.decode("utf-8", "replace").splitlines():
         raw_log("<", line)
@@ -71,7 +81,7 @@ def req(obj, timeout=1.0):
     seq[0] += 1
     obj = dict(obj, id=seq[0])
     raw_log(">", json.dumps(obj))
-    s.write((json.dumps(obj) + "\n").encode())
+    _io(s.write, (json.dumps(obj) + "\n").encode())
     end = time.time() + timeout
     while time.time() < end:
         for r in pump(0.05):
@@ -82,7 +92,7 @@ def req(obj, timeout=1.0):
 
 def raw(line, timeout=1.0):
     raw_log(">", line[:200])
-    s.write(line.encode() + b"\n")
+    _io(s.write, line.encode() + b"\n")
     end = time.time() + timeout
     while time.time() < end:
         r = pump(0.05)
@@ -140,8 +150,13 @@ def run_action(name, steps=1, limit=30):
         return "rejected", 0.0
     while time.time() - t < limit:
         st = status()
-        if st is None or st["uptime_ms"] < st0["uptime_ms"] or brownouts(t - T0):
+        if st is None:
+            return "no_reply", time.time() - t
+        if any("Brownout" in l for tl, l in logs if tl >= t - T0):
             return "brownout", time.time() - t
+        if st["uptime_ms"] < st0["uptime_ms"] or brownouts(t - T0):
+            # 重開但沒有 Brownout 行：依 reset_reason 分類，例如斷電重新上電是 poweron
+            return "reset_%s" % st.get("reset_reason"), time.time() - t
         if not st["busy"] and not st["queue"]:
             return "ok", time.time() - t
         time.sleep(0.1)
@@ -453,6 +468,47 @@ elif ITEM == "reboot":
     res, dur = run_action("forward")
     print("  重新接上後 forward：%s %.2f 秒" % (res, dur), flush=True)
     result(rebooted and kept and limp and res == "ok", {"rebooted": rebooted, "settings_kept": kept, "no_output_until_command": limp, "after": res})
+
+elif ITEM == "shuttle":
+    minutes = float(ARGS[0]) if ARGS else 10
+    max_rounds = int(ARGS[1]) if len(ARGS) > 1 else 10 ** 6
+    extra = json.loads(ARGS[2]) if len(ARGS) > 2 else {"disabled": []}
+    engage(extra)
+    t_start = now()
+    t_end = time.time() + minutes * 60
+    rounds, heaps, bad, streak = 0, [], [], 0
+    while time.time() < t_end and rounds < max_rounds:
+        rounds += 1
+        for name in ("walk", "walk_back"):
+            res, dur = run_action(name, steps=3)
+            st = status()
+            if res != "ok":
+                bad.append({"t": round(now()), "round": rounds, "action": name, "result": res, "sec": round(dur, 2)})
+                print("  %6.0f 秒 第 %d 輪 %s %s" % (now(), rounds, name, res), flush=True)
+                streak = streak + 1 if res == "brownout" else 0
+                if streak >= 3:
+                    break
+                engage(extra)
+                continue
+            streak = 0
+            heaps.append(st["free_heap"])
+        if streak >= 3:
+            print("  連續 3 次 brownout，判定電源失效，中止", flush=True)
+            break
+        print("  %6.0f 秒 第 %d 輪完成，free_heap %d，errors %d" % (now(), rounds, st["free_heap"], st["errors"]), flush=True)
+    pump(10.5)
+    windows = diag_windows(t_start)
+    loops = [us for _, us in windows]
+    st = status()
+    q = max(1, len(heaps) // 4)
+    first = sum(heaps[:q]) / q if heaps else 0
+    last = sum(heaps[-q:]) / q if heaps else 0
+    no_overrun = len(windows) >= 3 and min(n for n, _ in windows) >= 495 and max(loops) < 20000
+    summary = {"minutes": minutes, "rounds": rounds, "extra": extra, "errors": st["errors"], "heap_first_quarter": round(first),
+               "heap_last_quarter": round(last), "diag_windows": len(windows), "max_iter_us": max(loops) if loops else None,
+               "min_iters": min(n for n, _ in windows) if windows else None, "bad": bad[:60]}
+    ok = not bad and st["errors"] == 0 and len(heaps) >= 2 and last >= first - 2048 and (no_overrun or minutes * 60 < 40)
+    result(ok, summary)
 
 elif ITEM == "rest":
     minutes = float(ARGS[0]) if ARGS else 10
