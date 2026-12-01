@@ -147,7 +147,9 @@ pub struct Creep {
     pub lift: f32,
     /// 著地時腳尖的高度（mm，抬腿軸平面以下為負）
     pub z0: f32,
-    /// +1 往前走，−1 往後走
+    /// +1 往前走，−1 往後走。往後走是往前走的時間反轉：姿勢序列相同、播放順序相反，
+    /// 抬腳順序變成右前 → 右後 → 左前 → 左後。爬行夠慢可視為準靜態，穩定只取決於姿勢，
+    /// 所以反轉後一樣穩。前後鏡像（抬腳順序不變、位移取負）在落地測試時原地打轉（docs/04）
     pub dir: f32,
 }
 
@@ -157,7 +159,9 @@ pub const CREEP_SLOT: [usize; LEGS] = [1, 3, 0, 2];
 impl Creep {
     /// 週期中 t_ms 時四隻腳的（往前位移, 高度）
     pub fn feet_at(&self, t_ms: u64) -> ([f32; LEGS], [f32; LEGS]) {
-        let p = (t_ms % self.period_ms as u64) as f32 / self.period_ms as f32;
+        let period = self.period_ms as u64;
+        let t = if self.dir < 0.0 { (period - t_ms % period) % period } else { t_ms % period };
+        let p = t as f32 / self.period_ms as f32;
         let half = self.stride / 2.0;
         let mut fwd = [0.0; LEGS];
         let mut z = [self.z0; LEGS];
@@ -174,7 +178,7 @@ impl Creep {
                 let v = (q - swing) / (1.0 - swing);
                 half - self.stride * v
             };
-            fwd[leg] = self.dir * x;
+            fwd[leg] = x;
         }
         (fwd, z)
     }
@@ -182,8 +186,8 @@ impl Creep {
     /// 週期中 t_ms 時的 8 個關節角度。參數超出可達範圍時回到 HOME（單元測試保證預設參數可達）
     pub fn pose_at(&self, t_ms: u64) -> Pose {
         let (fwd, z) = self.feet_at(t_ms);
-        // 抬起的下腿固定朝行進方向斜，跨步全程用同一組解（kinematics::inverse_lean）
-        MEASURED.pose_lean(fwd, z, Some(self.dir)).unwrap_or(HOME)
+        // 抬起的下腿固定往前斜，跨步全程用同一組解（kinematics::inverse_lean）；往後走沿用同一組姿勢
+        MEASURED.pose_lean(fwd, z, Some(1.0)).unwrap_or(HOME)
     }
 }
 
@@ -244,7 +248,7 @@ mod tests {
         for g in [WALK, WALK_BACK] {
             for t in (0..g.period_ms as u64).step_by(5) {
                 let (fwd, z) = g.feet_at(t);
-                let p = MEASURED.pose_lean(fwd, z, Some(g.dir)).unwrap_or_else(|| panic!("t={t} fwd={fwd:?} z={z:?}"));
+                let p = MEASURED.pose_lean(fwd, z, Some(1.0)).unwrap_or_else(|| panic!("t={t} fwd={fwd:?} z={z:?}"));
                 for d in p {
                     assert!((0.0..=180.0).contains(&d));
                 }
@@ -286,10 +290,16 @@ mod tests {
         let (f3, _) = WALK.feet_at(2000);
         let (f4, _) = WALK.feet_at(3000);
         assert!(f4[2] < f3[2]);
-        // 往後走時方向相反（跨步正中間位移為 0，取 3/4 處比較）
-        let (fw, _) = WALK.feet_at(750);
-        let (bw, _) = WALK_BACK.feet_at(750);
-        assert!(fw[2] > 5.0 && (bw[2] + fw[2]).abs() < 1e-4, "{fw:?} {bw:?}");
+        // 往後走是時間反轉：t 時的姿勢等於往前走 period − t 時的姿勢
+        for t in [0u64, 1, 500, 750, 1999, 3000, 3999] {
+            let tb = (WALK.period_ms as u64 - t) % WALK.period_ms as u64;
+            assert_eq!(WALK_BACK.feet_at(t), WALK.feet_at(tb), "t={t}");
+            assert_eq!(WALK_BACK.pose_at(t), WALK.pose_at(tb), "t={t}");
+        }
+        // 往後走時抬起的腳往後移：右前（腿 1）在往後走的第一段抬腳
+        let (b1, z1) = WALK_BACK.feet_at(400);
+        let (b2, _) = WALK_BACK.feet_at(600);
+        assert!(z1[1] > WALK.z0 && b2[1] < b1[1], "{b1:?} {b2:?}");
         // 週期首尾連續
         let (e, _) = WALK.feet_at(WALK.period_ms as u64 - 1);
         for leg in 0..LEGS {
