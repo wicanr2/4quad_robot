@@ -6,8 +6,70 @@
 #   tools/autorun.sh --pwm-ms 30 --speed 0.5 --keep   設好就離開，autorun 留著跑
 #   tools/autorun.sh --off                   關掉 autorun
 #   tools/autorun.sh --status                看目前狀態
-# 選項說明見 tools/scripts/autorun.py。序列埠日誌寫在 logs/autorun-<時間>.log
+# 參數說明與範例：tools/autorun.sh --help。序列埠日誌寫在 logs/autorun-<時間>.log
 set -euo pipefail
+
+usage() {
+  cat <<'HELP'
+tools/autorun.sh：控制四足機器人的開機自動來回（autorun，韌體 0.11.0 起）
+
+autorun 開啟後，機器人開機 3 秒會逐顆接上舵機（每 0.8 秒一顆），接著不斷重複：
+往前爬 N 個週期、往後爬 N 個週期。設定存在板子的 NVS，brownout 重開後會自己接著跑，
+不接電腦也會跑。開發板的 USB 要接電腦，這個腳本才能下指令。
+
+用法：tools/autorun.sh [選項]
+
+選項：
+  --minutes M      跑 M 分鐘後自動關掉 autorun。預設 10。0 表示一直跑到按 Ctrl-C
+  --steps N        每一輪往前、往後各走幾個週期，1 到 10。預設 3
+                   一個週期 4 秒，四隻腳各跨一步，機身前進約 2 cm
+  --pwm-ms P       舵機 PWM 週期，10 到 30 ms。預設 20（50 Hz，SG90 的標稱值）
+                   其他值是實驗用。推測週期越長，舵機每秒被驅動的次數越少，力氣與耗電都變小，尚未量測
+  --speed S        動作速度倍率，0.25 到 1。預設 1。0.5 表示每一步花兩倍時間
+  --slew D         每顆舵機的轉速上限，30 到 600 度/秒。預設 240
+  --max-moving K   同一時間最多幾顆舵機在轉，1 到 8。預設 8
+  --disabled LIST  停用的舵機 index，逗號分隔，例如 6,7（停用的腳不出力）。
+                   none 表示全部啟用；不給就沿用板子上原本的設定
+                   index：0 左前水平、1 右前水平、2 左前抬腿、3 右前抬腿、
+                          4 左後水平、5 右後水平、6 左後抬腿、7 右後抬腿
+  --keep           設定好就結束腳本，autorun 留著繼續跑（之後可以拔掉電腦 USB）
+  --off            關掉 autorun
+  --status         印出目前狀態（autorun、步數、PWM 週期、開機與 brownout 累計次數等）
+  -h, --help       顯示這份說明
+
+範例：
+  tools/autorun.sh --status
+      看目前設定與開機、brownout 累計次數
+  tools/autorun.sh
+      用預設值跑 10 分鐘（往前、往後各 3 個週期），時間到自動關掉並印出統計
+  tools/autorun.sh --minutes 30 --steps 10
+      跑 30 分鐘，每輪往前、往後各 10 個週期
+  tools/autorun.sh --minutes 0 --pwm-ms 30 --speed 0.5
+      PWM 週期 30 ms、半速，一直跑到按 Ctrl-C，按下後自動關掉
+  tools/autorun.sh --steps 5 --keep
+      設成每輪 5 個週期後腳本就結束，autorun 留著跑；之後拔掉 USB 也會跑
+  tools/autorun.sh --minutes 2 --disabled 6,7
+      停用後腳兩顆抬腿舵機跑 2 分鐘（電源不夠時用來比較）
+  tools/autorun.sh --off
+      關掉 autorun；之後開機機器人不會自己動
+
+輸出：
+  跑的時候每 10 秒印一行：完成的動作數、這段期間開機與 brownout 增加的次數、目前動作、接上幾顆舵機。
+  結束時印 SUMMARY，包含每分鐘 brownout 次數。序列埠完整日誌在 logs/autorun-<時間>.log。
+
+注意：
+  - 步數、PWM 週期等設定存在板子的 NVS；用 rust/flash.sh 燒錄韌體會把 NVS 清掉，回到預設、autorun 關閉。
+  - 擴充板要接 5V 3A 以上的電源，否則接上舵機時就會 brownout 重開（docs/05 V19）。
+  - 不要同時開兩個這個腳本，序列埠同時間只能給一個程式用。
+HELP
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) usage; exit 0 ;;
+  esac
+done
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LINK=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
 DEV=$(readlink -f "$LINK" 2>/dev/null || true)
