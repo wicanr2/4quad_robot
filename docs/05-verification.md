@@ -2,7 +2,7 @@
 
 依 AGENTS.md 的順序往上驗：主機單元測試、單顆舵機、機身架高跑全部舵機、落地。架高的項目由 `tools/scripts/verify.py` 自動跑，經 USB 指令介面，每項最後印一行 `RESULT <項目> PASS|FAIL <摘要>`。
 
-驗證期間停用左後水平舵機（index 4），原因見 docs/01「左後水平舵機（index 4）與 brownout」。
+V1 到 V6、V13 到 V17 在左後水平舵機（index 4）停用時進行，原因見 docs/01「左後水平舵機（index 4）與 brownout」。V8、V9 之後 8 顆全開。
 
 ## 項目
 
